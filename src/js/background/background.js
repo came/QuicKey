@@ -540,11 +540,14 @@ chrome.runtime.onMessage.addListener(({message, ...payload}, sender, sendRespons
 		asyncResponse = true;
 	} else if (message === "executeAddTab") {
 		addTab.execute();
+		sendResponse();
 	} else if (message === "stopNavigatingRecents") {
 		navigatingRecents = false;
+		sendResponse();
 	} else if (message === "getActiveTab") {
 		sendResponse(activeTab);
 	} else if (message === "reopenPopup") {
+		sendResponse();
 		(async () => {
 			const currentActiveTab = activeTab;
 
@@ -572,6 +575,8 @@ chrome.runtime.onMessage.addListener(({message, ...payload}, sender, sendRespons
 		} else if (key == k.NavigateRecentsWithPopup.Key) {
 			navigateRecentsWithPopup = value;
 		}
+
+		sendResponse();
 	}
 
 	return asyncResponse;

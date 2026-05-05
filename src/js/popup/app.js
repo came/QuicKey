@@ -4,6 +4,7 @@ import ResultsList from "./results-list";
 import ResultsListItem from "./results-list-item";
 import MessageItem from "./message-item";
 import OptionsButton from "./options-button";
+import FilterBar from "./filter-bar";
 import { connectPopupWindow } from "./popup-window";
 import scoreItems from "./score/score-items";
 import initTabs from "./data/init-tabs";
@@ -18,6 +19,7 @@ import recentTabs from "@/background/recent-tabs";
 import storage from "@/background/quickey-storage";
 import settings from "@/background/settings";
 import { debounce } from "@/background/debounce";
+import { IsFirefox } from "@/background/constants";
 import * as k from "@/background/constants";
 import _ from "lodash";
 
@@ -30,6 +32,11 @@ const MinScoreDiff = .1;
 const BookmarksQuery = "/b ";
 const HistoryQuery = "/h ";
 const CommandQueryPattern = /^\/[bh]?$/i;
+const KeyboardZoneSearch = "search";
+const KeyboardZoneFilterbar = "filterbar";
+const KeyboardZoneList = "list";
+const NoTabGroupChipId = -2;
+const NoTabGroupTitle = "No Tabgroup";
 const NoRecentTabsMessage = [{
 	message: "Recently used tabs will appear here as you continue browsing",
 	faviconURL: "img/alert.svg",
@@ -49,6 +56,17 @@ const {
 	PreviousTabCommand,
 	NextTabCommand
 } = k.CommandIDs;
+
+
+function tabIsUngrouped(
+	tab)
+{
+	return Boolean(
+		tab.url &&
+		typeof tab.sessionId === "undefined" &&
+		(!Number.isInteger(tab.groupId) || tab.groupId < 0)
+	);
+}
 
 
 let popupWindow;
@@ -100,6 +118,7 @@ export default class App extends React.Component {
 	tabsPromise = null;
 	bookmarksPromise = null;
 	historyPromise = null;
+	tabGroups = [];
 	forceUpdate = false;
 	selectAllSearchBoxText = false;
 	openedForSearch = false;
@@ -133,6 +152,7 @@ export default class App extends React.Component {
 		this.bookmarks = [];
 		this.history = [];
 		this.recents = [];
+		this.tabGroups = [];
 			// this array is always empty, and is only used by getMatchingItems()
 			// when a / is typed and the mode is "command"
 		this.command = [];
@@ -141,7 +161,10 @@ export default class App extends React.Component {
 			// we're saving the initial value of this prop instead of
 			// getting it every time in render, which is normally bad, but
 			// the platform will never change during the life of the app
-		this.className = this.props.platform + (k.IsFirefox ? " firefox" : "");
+		this.className = this.props.platform + (IsFirefox ? " firefox" : "");
+		const manifest = chrome.runtime.getManifest();
+
+		this.popupDocumentTitleBase = manifest.short_name || manifest.name || "QuicKey";
 
 		if (props.isPopup) {
 				// in showWindow() we set gotMRUKey based on whether the popup
@@ -164,9 +187,14 @@ export default class App extends React.Component {
 			query,
 			searchBoxText: query,
 			matchingItems: [],
+			tabGroups: [],
+			keyboardNavZone: KeyboardZoneSearch,
+			filterbarGroupIndex: -1,
+			enteredListFromFilterbar: false,
 				// default to the first item being selected if we got an
 				// initial query or if the popup was opened in nav mode
-			selected: (query || !this.openedForSearch || this.navigatingRecents) ? 0 : -1,
+			selected: (query || !this.openedForSearch || this.navigatingRecents
+				|| (props.isPopup && props.focusSearch)) ? 0 : -1,
 			newSettingsAvailable: false
 		};
 	}
@@ -193,6 +221,10 @@ export default class App extends React.Component {
 				});
 
 				this.props.tracker.set("tabCount", tabs.length);
+
+				if (this.props.isPopup && !this.showSearchInput()) {
+					this.appContainer?.focus();
+				}
 
 				if (this.navigatingRecents) {
 						// since the popup has just been opened and we're navigating
@@ -258,6 +290,35 @@ export default class App extends React.Component {
 			// also handles the edge case where the menu is open and a tab
 			// in another window is closed.
 		chrome.tabs.onRemoved.addListener(this.onTabRemoved);
+		this.syncDocumentTitle();
+	}
+
+
+	syncDocumentTitle()
+	{
+		const base = this.popupDocumentTitleBase;
+
+		if (
+			!this.openedForSearch ||
+			this.mode !== "tabs" ||
+			IsFirefox ||
+			this.state.query.trim() ||
+			!this.tabGroups.length
+		) {
+			document.title = base;
+
+			return;
+		}
+
+		const idx = this.state.filterbarGroupIndex;
+
+		if (idx < 0) {
+			document.title = `${base} – All tabs`;
+		} else {
+			const group = this.tabGroups[idx];
+
+			document.title = `${base} – ${group?.title || "Unnamed group"}`;
+		}
 	}
 
 
@@ -294,6 +355,8 @@ export default class App extends React.Component {
 				}
 			});
 		}
+
+		this.syncDocumentTitle();
 	}
 
 
@@ -362,6 +425,55 @@ export default class App extends React.Component {
 					: NoRecentTabsMessage;
 			}
 
+			const searchableTabs = this.settings[k.CurrentWindowLimitSearch.Key]
+					// limit the tabs list to those in the current
+					// window.  since the limit search option is linked
+					// to limit recents, we know the recents are a subset
+					// of the filtered searchable list, so when
+					// loadPromisedItems() calls scoreItems() after this
+					// promise chain is done, the recent tabs are
+					// guaranteed to receive all the scoring keys, like
+					// score, scores, etc.
+				? tabs.filter(({windowId}) => windowId === currentWindowID)
+				: tabs;
+
+			if (IsFirefox) {
+				this.tabGroups = [];
+			} else {
+				const tabIndexByGroupID = new Map();
+
+				searchableTabs.forEach(tab => {
+					if (Number.isInteger(tab.groupId) && tab.groupId >= 0 &&
+							typeof tab.sessionId === "undefined") {
+						const groupIndex = tabIndexByGroupID.get(tab.groupId);
+
+						if (typeof groupIndex === "undefined" || tab.index < groupIndex) {
+							tabIndexByGroupID.set(tab.groupId, tab.index);
+						}
+					}
+				});
+
+				if (tabIndexByGroupID.size && chrome.tabGroups?.query) {
+					const groups = await chrome.tabGroups.query({});
+
+					this.tabGroups = groups
+						.filter(({id}) => tabIndexByGroupID.has(id))
+						.sort((a, b) => tabIndexByGroupID.get(a.id) - tabIndexByGroupID.get(b.id));
+				} else {
+					this.tabGroups = [];
+				}
+
+				if (searchableTabs.some(tabIsUngrouped)) {
+					this.tabGroups.push({
+						id: NoTabGroupChipId,
+						title: NoTabGroupTitle,
+						color: "grey",
+						collapsed: false,
+						isNoTabGroup: true
+					});
+				}
+			}
+
 			if (this.settings[k.CurrentWindowLimitSearch.Key]) {
 					// limit the tabs list to those in the current
 					// window.  since the limit search option is linked
@@ -371,10 +483,9 @@ export default class App extends React.Component {
 					// promise chain is done, the recent tabs are
 					// guaranteed to receive all the scoring keys, like
 					// score, scores, etc.
-				return tabs.filter(
-					({windowId}) => windowId === currentWindowID);
+				return searchableTabs;
 			} else {
-				return tabs;
+				return searchableTabs;
 			}
 		};
 
@@ -427,15 +538,69 @@ export default class App extends React.Component {
 	};
 
 
+	getSelectedTabGroup(
+		groupIndex = this.state.filterbarGroupIndex)
+	{
+		return this.tabGroups[groupIndex];
+	}
+
+
+	filterTabsByGroup(
+		groupID)
+	{
+		return this.tabs
+			.filter(({url, groupId}) => url && groupId === groupID)
+			.sort(sortRecents);
+	}
+
+
+	filterTabsWithoutGroup()
+	{
+		return this.tabs
+			.filter(tabIsUngrouped)
+			.sort(sortRecents);
+	}
+
+
 	setQuery(
 		query)
 	{
+		const resetFilterbar = (
+			IsFirefox ||
+			this.mode !== "tabs" ||
+			query.trim().length > 0
+		);
+		const tabGroups = this.tabGroups;
+		const clampedGroupIndex = Math.min(this.state.filterbarGroupIndex, tabGroups.length - 1);
+		const filterbarGroupIndex = resetFilterbar ? -1 : Math.max(-1, clampedGroupIndex);
+		const keyboardNavZone = (resetFilterbar ||
+				(tabGroups.length === 0 && this.state.keyboardNavZone === KeyboardZoneFilterbar))
+			? KeyboardZoneSearch
+			: this.state.keyboardNavZone;
+		const matchingItems = this.getMatchingItems(query, filterbarGroupIndex);
+		const preferFirstRowSearchPopup = (
+			this.openedForSearch &&
+			this.props.isPopup &&
+			this.mode === "tabs" &&
+			!query.trim()
+		);
+		const selected = keyboardNavZone === KeyboardZoneFilterbar
+			? -1
+			: (query.trim() || (this.props.isPopup && (!this.openedForSearch || this.navigatingRecents))
+				|| preferFirstRowSearchPopup)
+				? 0
+				: -1;
+
 		this.setState({
 			query,
-			matchingItems: this.getMatchingItems(query),
-			selected: (query || (this.props.isPopup && (!this.openedForSearch || this.navigatingRecents)))
-				? 0
-				: -1
+			tabGroups,
+			matchingItems,
+			selected,
+			filterbarGroupIndex,
+			keyboardNavZone,
+			enteredListFromFilterbar: resetFilterbar
+				? false
+				: this.state.enteredListFromFilterbar
 		});
 	}
 
@@ -443,6 +608,34 @@ export default class App extends React.Component {
 	async clearQuery()
 	{
 		let {searchBoxText} = this.state;
+
+			// first ESC with an empty search clears a tab-group chip filter
+			// instead of closing (progressive reset, like clearing text first).
+		if (
+			!IsFirefox &&
+			this.openedForSearch &&
+			this.mode == "tabs" &&
+			this.tabGroups.length > 0 &&
+			this.state.filterbarGroupIndex >= 0 &&
+			!searchBoxText
+		) {
+			this.forceUpdate = true;
+			this.resultsList.scrollToRow(0);
+			const {query} = this.state;
+			const matchingItems = this.getMatchingItems(query, -1);
+			const selected = matchingItems.length ? 0 : -1;
+
+			this.setState({
+				filterbarGroupIndex: -1,
+				keyboardNavZone: KeyboardZoneSearch,
+				enteredListFromFilterbar: false,
+				matchingItems,
+				selected
+			});
+			this.searchBox?.focus();
+
+			return;
+		}
 
 		if (!searchBoxText || this.settings[k.EscBehavior.Key] == k.EscBehavior.Close) {
 				// pressing esc in an empty field should close the popup, or
@@ -479,7 +672,8 @@ export default class App extends React.Component {
 
 
 	getMatchingItems(
-		query)
+		query,
+		filterbarGroupIndex = this.state.filterbarGroupIndex)
 	{
 			// trim any trailing space so that if the user typed one
 			// word and then hit space, we'll turn that into just one
@@ -493,11 +687,22 @@ export default class App extends React.Component {
 
 		if (!query) {
 			switch (this.mode) {
-				case "tabs":
+				case "tabs": {
+					const selectedGroup = this.getSelectedTabGroup(filterbarGroupIndex);
+
+					if (!IsFirefox && selectedGroup) {
+						if (selectedGroup.isNoTabGroup) {
+							return this.filterTabsWithoutGroup();
+						}
+
+						return this.filterTabsByGroup(selectedGroup.id);
+					}
+
 						// this array is pointing at the same objects that
 						// are in this.tabs, so their hitMasks will have
 						// been cleared when we get here
 					return this.recents;
+				}
 
 				case "history":
 						// special case the /h query so that we can sort the
@@ -907,12 +1112,22 @@ export default class App extends React.Component {
 			// set our flag to the latest value so that the correct item is
 			// selected after tabs are loaded
 		this.openedForSearch = focusSearch;
+		this.setState({
+			keyboardNavZone: KeyboardZoneSearch,
+			filterbarGroupIndex: -1,
+			enteredListFromFilterbar: false,
+			matchingItems: this.getMatchingItems(this.state.query, -1)
+		});
 
 			// regardless of whether the first item is selected or not, set
 			// the focus to the searchbox, in case the last time the window
 			// was open the user had clicked somewhere else.  without this,
 			// the focus would still be on that other element.
-		this.searchBox.focus();
+		if (this.showSearchInput()) {
+			this.searchBox?.focus();
+		} else if (this.props.isPopup) {
+			this.appContainer?.focus();
+		}
 
 			// set these so that when the modifier key is released (it had
 			// to have been pressed for showWindow() to be called), it
@@ -931,7 +1146,13 @@ export default class App extends React.Component {
 			// the tab list should already be correct in most cases, but
 			// load them again just to make sure
 		return this.loadTabs()
-			.then(() => this.showPopupWindow(activeTab));
+			.then(() => {
+				if (this.props.isPopup && !this.showSearchInput()) {
+					this.appContainer?.focus();
+				}
+
+				return this.showPopupWindow(activeTab);
+			});
 	}
 
 
@@ -971,6 +1192,11 @@ export default class App extends React.Component {
 			this.resultsList.scrollToRow(0);
 			this.visible = false;
 			this.navigatingRecents = false;
+			this.setState({
+				keyboardNavZone: KeyboardZoneSearch,
+				filterbarGroupIndex: -1,
+				enteredListFromFilterbar: false
+			});
 
 				// clear any bookmarks or history we might have loaded while
 				// the window was open, since they may be different the next
@@ -1035,7 +1261,13 @@ export default class App extends React.Component {
 				// sendMessage() from there would be going from the
 				// background to this window, but we want the opposite
 			return new Promise(resolve =>
-				chrome.runtime.sendMessage(messageBody, resolve));
+				chrome.runtime.sendMessage(messageBody, response => {
+						// read lastError so Chrome does not report
+						// "Unchecked runtime.lastError" (port closed before
+						// response, etc.).
+					void chrome.runtime.lastError;
+					resolve(response);
+				}));
 		} else {
 				// no response is required, so don't send a callback.
 				// otherwise, we'll get runtime errors about the port closing.
@@ -1048,6 +1280,30 @@ export default class App extends React.Component {
 
 
 	handleSearchBoxRef = handleRef("searchBox", this);
+
+
+	showSearchInput()
+	{
+			// menu (toolbar) always shows search; detached MRU window hides it unless
+			// we're in navigate-recents mode (needs the box + keyboard wiring).
+		return !this.props.isPopup || this.openedForSearch || this.navigatingRecents;
+	}
+
+
+	onFilterbarSelect = (
+		groupIndex) =>
+	{
+		const {query} = this.state;
+		const matchingItems = this.getMatchingItems(query, groupIndex);
+
+		this.setState({
+			keyboardNavZone: KeyboardZoneList,
+			filterbarGroupIndex: groupIndex,
+			enteredListFromFilterbar: false,
+			selected: matchingItems.length ? 0 : -1,
+			matchingItems
+		});
+	};
 
 
 	onTabRemoved = (
@@ -1080,6 +1336,123 @@ export default class App extends React.Component {
 	};
 
 
+	advanceTabGroupFilter(
+		delta)
+	{
+		const groupCount = this.tabGroups.length;
+
+		if (
+			IsFirefox ||
+			!this.openedForSearch ||
+			this.mode !== "tabs" ||
+			!groupCount ||
+			this.state.query.trim()
+		) {
+			return;
+		}
+
+		const {filterbarGroupIndex: idx, query} = this.state;
+		const n = groupCount;
+		const pos = idx + 1;
+		const nextPos = (pos + delta + (n + 1)) % (n + 1);
+		const nextIdx = nextPos - 1;
+		const matchingItems = this.getMatchingItems(query, nextIdx);
+		const selected = matchingItems.length ? 0 : -1;
+
+		this.setState({
+			filterbarGroupIndex: nextIdx,
+			keyboardNavZone: KeyboardZoneList,
+			enteredListFromFilterbar: false,
+			matchingItems,
+			selected
+		});
+	}
+
+
+	handleFilterbarKeyDown = (
+		event) =>
+	{
+		const {
+			key,
+			altKey,
+			ctrlKey,
+			metaKey,
+			shiftKey
+		} = event;
+		const {
+			query,
+			keyboardNavZone,
+			matchingItems,
+			selected
+		} = this.state;
+		const groupCount = this.tabGroups.length;
+		const plainArrowKey = key.startsWith("Arrow") &&
+			!altKey && !ctrlKey && !metaKey && !shiftKey;
+
+		if (IsFirefox || this.mode !== "tabs" || !plainArrowKey) {
+			return false;
+		}
+
+		if (
+			this.openedForSearch &&
+			!query.trim() &&
+			groupCount > 0 &&
+			(key === "ArrowLeft" || key === "ArrowRight")
+		) {
+			event.preventDefault();
+			this.advanceTabGroupFilter(key === "ArrowRight" ? 1 : -1);
+
+			return true;
+		}
+
+		if (keyboardNavZone === KeyboardZoneFilterbar) {
+			if (key === "ArrowDown") {
+				const nextSelected = matchingItems.length ? 0 : -1;
+
+				event.preventDefault();
+				this.setState({
+					keyboardNavZone: KeyboardZoneList,
+					enteredListFromFilterbar: false,
+					selected: nextSelected
+				});
+
+				return true;
+			}
+
+			if (key === "ArrowUp") {
+				event.preventDefault();
+				this.setState({
+					keyboardNavZone: KeyboardZoneSearch,
+					filterbarGroupIndex: -1,
+					selected: -1,
+					enteredListFromFilterbar: false,
+					matchingItems: this.getMatchingItems(query, -1)
+				}, () => this.searchBox?.focus());
+
+				return true;
+			}
+
+			return false;
+		}
+
+		if (
+			keyboardNavZone === KeyboardZoneList &&
+			key === "ArrowUp" &&
+			selected === 0 &&
+			this.openedForSearch &&
+			!query.trim() &&
+			groupCount > 0
+		) {
+			event.preventDefault();
+			this.setState({ keyboardNavZone: KeyboardZoneSearch }, () => this.searchBox?.focus());
+
+			return true;
+		}
+
+		return false;
+	};
+
+
 	onKeyDown = (
 		event) =>
 	{
@@ -1087,6 +1460,10 @@ export default class App extends React.Component {
 			// an alt-W or alt-shift-W before releasing alt.  it will get set
 			// to true in setSelectedIndex().
 		this.gotMRUKey = false;
+
+		if (this.handleFilterbarKeyDown(event)) {
+			return true;
+		}
 
 			// keydown handling is managed in another module
 		return shortcuts.handleEvent(event, this);
@@ -1134,7 +1511,7 @@ export default class App extends React.Component {
 		const [tab] = await chrome.tabs.query({ url });
 		let optionsTab;
 
-		this.searchBox.focus();
+		this.searchBox?.focus();
 
 		if (tab) {
 			optionsTab = await this.sendMessage("focusTab", { tab });
@@ -1264,25 +1641,54 @@ export default class App extends React.Component {
 			searchBoxText,
 			matchingItems,
 			selected,
-			newSettingsAvailable
+			newSettingsAvailable,
+			tabGroups,
+			filterbarGroupIndex
 		} = this.state;
+		const showSearchInput = this.showSearchInput();
+		const showFilterBar = this.openedForSearch && !IsFirefox && this.mode === "tabs" &&
+			tabGroups.length > 0 && !query.trim();
+		const showTabGroupInTabList = !IsFirefox && this.mode === "tabs" &&
+			tabGroups.length > 0 && filterbarGroupIndex < 0;
+		const showOptionsButton = !this.props.isPopup || this.openedForSearch;
 
-		return <div className={this.className}>
-			<SearchBox
-				autoFocus
-				ref={this.handleSearchBoxRef}
-				mode={this.mode}
-				forceUpdate={this.forceUpdate}
-				selectAll={this.selectAllSearchBoxText}
-				query={searchBoxText}
-				onChange={this.onQueryChange}
-				onKeyDown={this.onKeyDown}
-				onKeyUp={this.onKeyUp}
-			/>
-			<OptionsButton
-				newSettingsAvailable={newSettingsAvailable}
-				onClick={this.onOptionsClick}
-			/>
+			// keyboard events bubble here from the search field; when the field is
+			// hidden (MRU window), this node is focused instead.
+		// biome-ignore lint/a11y/noStaticElementInteractions: MRU popup has no search input to attach listeners to
+		return <div
+			className={this.className}
+			ref={node => {
+				this.appContainer = node;
+			}}
+			tabIndex={this.props.isPopup && !showSearchInput ? -1 : undefined}
+			onKeyDown={this.onKeyDown}
+			onKeyUp={this.onKeyUp}
+		>
+			{showSearchInput &&
+				<SearchBox
+					autoFocus
+					ref={this.handleSearchBoxRef}
+					mode={this.mode}
+					forceUpdate={this.forceUpdate}
+					selectAll={this.selectAllSearchBoxText}
+					query={searchBoxText}
+					onChange={this.onQueryChange}
+				/>
+			}
+			{showOptionsButton &&
+				<OptionsButton
+					newSettingsAvailable={newSettingsAvailable}
+					onClick={this.onOptionsClick}
+				/>
+			}
+			{showFilterBar &&
+				<FilterBar
+					groups={tabGroups}
+					isActive={true}
+					selectedIndex={filterbarGroupIndex}
+					onSelect={this.onFilterbarSelect}
+				/>
+			}
 			<ResultsList
 				ref={this.handleListRef}
 				items={matchingItems}
@@ -1292,6 +1698,7 @@ export default class App extends React.Component {
 				query={query}
 				visible={this.visible}
 				selectedIndex={selected}
+				tabGroupsForList={showTabGroupInTabList ? tabGroups : null}
 				setSelectedIndex={this.setSelectedIndex}
 				openItem={this.openItem}
 				closeTab={this.closeTab}

@@ -66,9 +66,7 @@ export default class SearchBox extends React.Component {
 			mode,
 			forceUpdate,
 			selectAll,
-			onChange,
-			onKeyDown,
-			onKeyUp
+			onChange
 		} = this.props;
 
 			// we want to show the placeholders only when the user's entered
@@ -89,8 +87,6 @@ export default class SearchBox extends React.Component {
 				forceUpdate={forceUpdate}
 				selectAll={selectAll}
 				onChange={onChange}
-				onKeyDown={onKeyDown}
-				onKeyUp={onKeyUp}
 			/>
 			<SearchIcon />
 			{mode == "bookmarks" && query.length == 3 &&

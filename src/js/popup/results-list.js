@@ -2,6 +2,7 @@ import React from "react";
 import {List} from "react-virtualized/dist/es/List";
 import handleRef from "@/lib/handle-ref";
 import {IsFirefox, ResultsListRowHeight} from "@/background/constants";
+import resolveTabGroupListBadge from "./tab-group-list-badge";
 
 
 	// in FF, the scrollbar appears inside the right edge of the scrolling
@@ -24,9 +25,7 @@ export default class ResultsList extends React.Component {
 	{
 		const itemsChanged = prevProps.items !== this.props.items;
 
-		if (itemsChanged) {
-				// the virtual list doesn't know when the items have changed,
-				// so force it to update when they do
+		if (itemsChanged || prevProps.rowHeight !== this.props.rowHeight) {
 			this.list.forceUpdateGrid();
 		}
 
@@ -130,10 +129,15 @@ export default class ResultsList extends React.Component {
 			mode,
 			selectedIndex,
 			openItem,
-			closeTab
+			closeTab,
+			tabGroupsForList
 		} = this.props;
 		const item = items[data.index];
 		const ItemComponent = item.component || itemComponent;
+		const tabGroupBadge =
+			tabGroupsForList === null
+				? null
+				: resolveTabGroupListBadge(true, item, tabGroupsForList);
 
 		return <ItemComponent
 			key={data.key}
@@ -146,14 +150,21 @@ export default class ResultsList extends React.Component {
 			closeTab={closeTab}
 			onHover={this.handleItemHovered}
 			style={data.style}
+			tabGroupBadge={tabGroupBadge}
 		/>
 	};
 
 
     render()
 	{
-		const {items: {length: itemCount}, maxItems, selectedIndex} = this.props;
-		const height = Math.min(itemCount, maxItems) * ResultsListRowHeight;
+		const {
+			items: {length: itemCount},
+			maxItems,
+			selectedIndex,
+			rowHeight: rowHeightProp
+		} = this.props;
+		const rowHeight = rowHeightProp ?? ResultsListRowHeight;
+		const height = Math.min(itemCount, maxItems) * rowHeight;
 		const style = { display: height ? "block" : "none" };
 
 		return <div className="results-list-container"
@@ -166,7 +177,7 @@ export default class ResultsList extends React.Component {
 				width={Width}
 				height={height}
 				rowCount={itemCount}
-				rowHeight={ResultsListRowHeight}
+				rowHeight={rowHeight}
 				rowRenderer={this.rowRenderer}
 				scrollToIndex={selectedIndex}
 				onRowsRendered={this.handleRowsRendered}

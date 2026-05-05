@@ -16,7 +16,6 @@ import _ from "lodash";
 const MaxTitleLength = 70;
 const MaxURLLength = 75;
 const SuspendedFaviconOpacity = .5;
-const FaviconURL = "chrome://favicon/";
 const CloseButtonTooltips = {
 	tabs: "Close tab",
 	bookmarks: "Delete bookmark",
@@ -80,7 +79,8 @@ export default class ResultsListItem extends React.Component {
 			query,
 			mode,
 			style,
-			isSelected
+			isSelected,
+			tabGroupBadge
 		} = this.props;
 		const {
 			scores,
@@ -133,11 +133,11 @@ export default class ResultsListItem extends React.Component {
 			// so trim them
 		tooltip = tooltip.trim();
 
-		if (unsuspendURL && faviconURL.indexOf(FaviconURL) == 0 && !sessionId) {
-				// this is a suspended tab, but The Great Suspender has
-				// forgotten the faded favicon for it or has set its own
-				// icon for some reason.  so we get the favicon through
-				// chrome://favicon/ and then fade it ourselves
+		if (unsuspendURL && !sessionId &&
+				(faviconURL.indexOf("chrome://favicon/") === 0 ||
+					faviconURL.includes("/_favicon/?"))) {
+				// suspended tab: icon from the browser favicon service (legacy
+				// or MV3 /_favicon/) — fade it like TGS's faded data icons
 			faviconStyle.opacity = SuspendedFaviconOpacity;
 		}
 
@@ -178,13 +178,21 @@ export default class ResultsListItem extends React.Component {
 					hitMask={hitMasks.title}
 				/>
 			</div>
-			<div className="url">
-				<MatchedString
-					query={query}
-					text={displayURL}
-					score={scores.displayURL}
-					hitMask={hitMasks.displayURL}
-				/>
+			<div className="url-row">
+				{tabGroupBadge &&
+					<span className="tab-group-list-badge"
+						title={tabGroupBadge.label}
+					>
+						[{tabGroupBadge.label}]
+					</span>}
+				<div className="url">
+					<MatchedString
+						query={query}
+						text={displayURL}
+						score={scores.displayURL}
+						hitMask={hitMasks.displayURL}
+					/>
+				</div>
 			</div>
 			<button className="close-button"
 				title={CloseButtonTooltips[sessionId ? "closedTab" : mode]}

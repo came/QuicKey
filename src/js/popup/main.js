@@ -1,6 +1,6 @@
 import "@/lib/error-handler";
 import React from "react";
-import { hydrateRoot } from "react-dom/client";
+import { createRoot } from "react-dom/client";
 import trackers from "@/background/page-trackers";
 import App from "./app";
 import "./monitor-color-scheme";
@@ -43,22 +43,21 @@ gShortcutCache = null;
 
 function renderApp()
 {
-	hydrateRoot(
-		document.getElementById("root"),
-		React.createElement(App, {
-			initialQuery,
-			initialShortcuts,
-			platform,
-			tracker,
-			isPopup: params.has("props"),
-			port: gPort,
-			...props,
-		})
-	);
+	const root = createRoot(document.getElementById("root"));
+
+	root.render(React.createElement(App, {
+		initialQuery,
+		initialShortcuts,
+		platform,
+		tracker,
+		isPopup: params.has("props"),
+		port: gPort,
+		...props,
+	}));
 }
 
 
-if (platform == "mac") {
+if (platform === "mac") {
 		// there's a bug in Mac Chrome that causes the popup to not resize
 		// if the content changes too soon.  75ms seems to be enough of a
 		// delay to not see it, while 50ms would still show it maybe 1 out

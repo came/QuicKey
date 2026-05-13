@@ -1189,10 +1189,11 @@ export default class App extends React.Component {
 			keyboardNavZone: KeyboardZoneSearch,
 			filterbarGroupIndex: -1,
 			enteredListFromFilterbar: false,
+			favTabFilter: null,
 			matchingItems: this.getMatchingItems(
 				this.state.query,
 				-1,
-				this.state.favTabFilter),
+				null),
 			...(focusSearch ? { selected: -1 } : {})
 		});
 
@@ -1245,6 +1246,12 @@ export default class App extends React.Component {
 		}
 
 		if (!this.props.isPopup) {
+			const ae = document.activeElement;
+
+			if (ae && ae !== document.body && this.appContainer?.contains(ae)) {
+				ae.blur();
+			}
+
 				// we seem to have to close the window in a timeout so that
 				// the hover state of the browser action button gets cleared
 			setTimeout(window.close, 0);
@@ -1269,10 +1276,25 @@ export default class App extends React.Component {
 			this.resultsList.scrollToRow(0);
 			this.visible = false;
 			this.navigatingRecents = false;
+
+			const {query} = this.state;
+			const matchingItems = this.getMatchingItems(query, -1, null);
+			const selected = (this.openedForSearch && !query.trim())
+				? -1
+				: (matchingItems.length ? 0 : -1);
+			const ae = document.activeElement;
+
+			if (ae && ae !== document.body && this.appContainer?.contains(ae)) {
+				ae.blur();
+			}
+
 			this.setState({
 				keyboardNavZone: KeyboardZoneSearch,
 				filterbarGroupIndex: -1,
-				enteredListFromFilterbar: false
+				enteredListFromFilterbar: false,
+				favTabFilter: null,
+				matchingItems,
+				selected
 			});
 
 				// clear any bookmarks or history we might have loaded while
@@ -1403,6 +1425,7 @@ export default class App extends React.Component {
 		fav) =>
 	{
 		const re = fav.urlRegex;
+			// match open tabs only; use the tab's real URL (never navigate to baseUrl)
 		const matches = this.tabs.filter(tab =>
 			tab.url &&
 			typeof tab.sessionId === "undefined" &&
@@ -1416,6 +1439,7 @@ export default class App extends React.Component {
 			await this.closeWindow(false, tabOrWindow);
 		} else if (matches.length === 1) {
 			await this.blurPopupWindow();
+				// focus only: activate the tab; do not call tabs.update with url / baseUrl
 			const tabOrWindow = await this.focusTab(
 				matches[0],
 				false,

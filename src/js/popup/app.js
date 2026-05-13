@@ -192,9 +192,12 @@ export default class App extends React.Component {
 			filterbarGroupIndex: -1,
 			enteredListFromFilterbar: false,
 				// default to the first item being selected if we got an
-				// initial query or if the popup was opened in nav mode
-			selected: (query || !this.openedForSearch || this.navigatingRecents
-				|| (props.isPopup && props.focusSearch)) ? 0 : -1,
+				// initial query or if the popup was opened in nav mode.
+				// focus-search (020) starts with no row selected until the
+				// shortcut is pressed again (see setQuery / modifySelected).
+			selected: (query || !this.openedForSearch || this.navigatingRecents)
+				? 0
+				: -1,
 			newSettingsAvailable: false
 		};
 	}
@@ -578,16 +581,9 @@ export default class App extends React.Component {
 			? KeyboardZoneSearch
 			: this.state.keyboardNavZone;
 		const matchingItems = this.getMatchingItems(query, filterbarGroupIndex);
-		const preferFirstRowSearchPopup = (
-			this.openedForSearch &&
-			this.props.isPopup &&
-			this.mode === "tabs" &&
-			!query.trim()
-		);
 		const selected = keyboardNavZone === KeyboardZoneFilterbar
 			? -1
-			: (query.trim() || (this.props.isPopup && (!this.openedForSearch || this.navigatingRecents))
-				|| preferFirstRowSearchPopup)
+			: (query.trim() || (this.props.isPopup && (!this.openedForSearch || this.navigatingRecents)))
 				? 0
 				: -1;
 
@@ -623,7 +619,9 @@ export default class App extends React.Component {
 			this.resultsList.scrollToRow(0);
 			const {query} = this.state;
 			const matchingItems = this.getMatchingItems(query, -1);
-			const selected = matchingItems.length ? 0 : -1;
+			const selected = (this.openedForSearch && !query.trim())
+				? -1
+				: (matchingItems.length ? 0 : -1);
 
 			this.setState({
 				filterbarGroupIndex: -1,
@@ -988,7 +986,13 @@ export default class App extends React.Component {
 		delta,
 		mruKey)
 	{
-		const index = this.state.selected + delta;
+		const {selected} = this.state;
+
+		if (!mruKey && selected === -1 && delta < 0) {
+			return Promise.resolve(-1);
+		}
+
+		const index = selected + delta;
 
 		return this.setSelectedIndex(index, mruKey);
 	}
@@ -1005,14 +1009,29 @@ export default class App extends React.Component {
 				// the latest items count
 			this.setState(({matchingItems: {length}}) => {
 				if (mruKey) {
-						// let the selected value go to -1 when using the MRU key to
-						// navigate up, and don't wrap at the end of the list
-					index = Math.min(Math.max(-1, index), length - 1);
+					if (this.openedForSearch && length) {
+							// focus-search popup (020): same MRU shortcuts are used as
+							// open-popup, but allow wrapping past the last row to row 0
+						if (index >= length) {
+							index %= length;
+						} else {
+							index = Math.max(-1, index);
+						}
+					} else {
+							// let the selected value go to -1 when using the MRU key to
+							// navigate up, and don't wrap at the end of the list
+						index = Math.min(Math.max(-1, index), length - 1);
+					}
+
 					this.gotModifierUp = false;
 					this.gotMRUKey = true;
 				} else {
-						// wrap around the end or beginning of the list
-					index = (index + length) % length;
+					if (!length) {
+						index = -1;
+					} else {
+							// wrap around the end or beginning of the list
+						index = (index + length) % length;
+					}
 				}
 
 				return { selected: index };
@@ -1116,7 +1135,8 @@ export default class App extends React.Component {
 			keyboardNavZone: KeyboardZoneSearch,
 			filterbarGroupIndex: -1,
 			enteredListFromFilterbar: false,
-			matchingItems: this.getMatchingItems(this.state.query, -1)
+			matchingItems: this.getMatchingItems(this.state.query, -1),
+			...(focusSearch ? { selected: -1 } : {})
 		});
 
 			// regardless of whether the first item is selected or not, set
@@ -1300,7 +1320,7 @@ export default class App extends React.Component {
 			keyboardNavZone: KeyboardZoneList,
 			filterbarGroupIndex: groupIndex,
 			enteredListFromFilterbar: false,
-			selected: matchingItems.length ? 0 : -1,
+			selected: -1,
 			matchingItems
 		});
 	};
@@ -1357,14 +1377,13 @@ export default class App extends React.Component {
 		const nextPos = (pos + delta + (n + 1)) % (n + 1);
 		const nextIdx = nextPos - 1;
 		const matchingItems = this.getMatchingItems(query, nextIdx);
-		const selected = matchingItems.length ? 0 : -1;
 
 		this.setState({
 			filterbarGroupIndex: nextIdx,
 			keyboardNavZone: KeyboardZoneList,
 			enteredListFromFilterbar: false,
 			matchingItems,
-			selected
+			selected: -1
 		});
 	}
 
@@ -1407,13 +1426,11 @@ export default class App extends React.Component {
 
 		if (keyboardNavZone === KeyboardZoneFilterbar) {
 			if (key === "ArrowDown") {
-				const nextSelected = matchingItems.length ? 0 : -1;
-
 				event.preventDefault();
 				this.setState({
 					keyboardNavZone: KeyboardZoneList,
 					enteredListFromFilterbar: false,
-					selected: nextSelected
+					selected: -1
 				});
 
 				return true;
@@ -1438,10 +1455,9 @@ export default class App extends React.Component {
 		if (
 			keyboardNavZone === KeyboardZoneList &&
 			key === "ArrowUp" &&
-			selected === 0 &&
+			(selected === 0 || selected === -1) &&
 			this.openedForSearch &&
-			!query.trim() &&
-			groupCount > 0
+			!query.trim()
 		) {
 			event.preventDefault();
 			this.setState({ keyboardNavZone: KeyboardZoneSearch }, () => this.searchBox?.focus());

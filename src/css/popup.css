@@ -345,27 +345,37 @@ img {
 
 .favbar {
 	display: flex;
-	gap: 8px;
+	flex-wrap: nowrap;
+	gap: 6px;
+	box-sizing: border-box;
+	width: calc(100% - 10px);
 	margin: 4px 5px 2px 5px;
 	padding: 4px 34px 6px 6px;
-	min-height: 44px;
+	min-height: 40px;
 	list-style: none;
 	border-radius: 4px;
 	align-items: center;
-	flex-wrap: wrap;
 }
 
 .favbar-item {
 	list-style: none;
+	flex: 1 1 0;
+	min-width: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
 }
 
 .favbar-chip {
 	display: flex;
-	align-items: center;
-	justify-content: center;
-	width: 36px;
-	height: 36px;
-	padding: 0;
+	align-items: stretch;
+	justify-content: stretch;
+	box-sizing: border-box;
+	width: 100%;
+	max-width: 52px;
+	aspect-ratio: 1;
+	height: auto;
+	padding: 4px;
 	border-radius: 6px;
 	border: none;
 	cursor: pointer;
@@ -388,10 +398,10 @@ img {
 
 .favbar-favicon {
 	display: block;
-	width: 28px;
-	height: 28px;
-	flex-shrink: 0;
-	background-size: 26px 26px;
+	flex: 1;
+	min-width: 0;
+	min-height: 0;
+	background-size: contain;
 	background-repeat: no-repeat;
 	background-position: center;
 	border-radius: 3px;

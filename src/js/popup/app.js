@@ -140,6 +140,9 @@ export default class App extends React.Component {
 	popupH = 0;
 	nextFrameRequestID = 0;
 	port = null;
+		// initTabs() removes the active tab from this.tabs; keep a copy with
+		// addURLs() applied so favorite-tab regex matching still sees it.
+	lastExcludedActiveTab = null;
 
 
 	constructor(props, context)
@@ -416,6 +419,16 @@ export default class App extends React.Component {
 				settings[k.MarkTabsInOtherWindows.Key],
 				settings[k.UsePinyin.Key]
 			);
+
+			this.lastExcludedActiveTab = null;
+
+			if (!this.navigatingRecents && activeTab && activeTab.id != null && activeTab.url) {
+				const activeCopy = Object.assign({}, activeTab);
+
+				addURLs(activeCopy);
+				this.lastExcludedActiveTab = activeCopy;
+			}
+
 			const currentWindowID = activeTab && activeTab.windowId;
 				// this promise chain starts with settingsPromise, so by
 				// the time we're, that's already resolved and has set
@@ -572,6 +585,56 @@ export default class App extends React.Component {
 		return this.tabs
 			.filter(tabIsUngrouped)
 			.sort(sortRecents);
+	}
+
+
+	matchingOpenTabsForFavRegex(
+		re)
+	{
+		const fromTabs = this.tabs.filter(tab =>
+			tab.url &&
+			typeof tab.sessionId === "undefined" &&
+			re.test(tab.unsuspendURL || tab.url)
+		);
+		const excluded = this.lastExcludedActiveTab;
+
+		if (
+			excluded &&
+			excluded.url &&
+			typeof excluded.sessionId === "undefined" &&
+			re.test(excluded.unsuspendURL || excluded.url) &&
+			!fromTabs.some(t => t.id === excluded.id)
+		) {
+			return [...fromTabs, excluded].sort(sortRecents);
+		}
+
+		return fromTabs.sort(sortRecents);
+	}
+
+
+	async matchingOpenTabsForFavRegexWithLiveActive(
+		re)
+	{
+		let list = this.matchingOpenTabsForFavRegex(re);
+		const activeRaw = await this.getActiveTab();
+
+		if (!activeRaw?.url) {
+			return list;
+		}
+
+		const t = Object.assign({}, activeRaw);
+
+		addURLs(t);
+
+		if (
+			typeof t.sessionId === "undefined" &&
+			re.test(t.unsuspendURL || t.url) &&
+			!list.some(m => m.id === t.id)
+		) {
+			list = [...list, t].sort(sortRecents);
+		}
+
+		return list;
 	}
 
 
@@ -732,12 +795,7 @@ export default class App extends React.Component {
 					if (favTabFilter) {
 						const re = favTabFilter.regex;
 
-						return this.tabs
-							.filter(tab =>
-								tab.url &&
-								typeof tab.sessionId === "undefined" &&
-								re.test(tab.unsuspendURL || tab.url))
-							.sort(sortRecents);
+						return this.matchingOpenTabsForFavRegex(re);
 					}
 
 					const selectedGroup = this.getSelectedTabGroup(filterbarGroupIndex);
@@ -1425,12 +1483,7 @@ export default class App extends React.Component {
 		fav) =>
 	{
 		const re = fav.urlRegex;
-			// match open tabs only; use the tab's real URL (never navigate to baseUrl)
-		const matches = this.tabs.filter(tab =>
-			tab.url &&
-			typeof tab.sessionId === "undefined" &&
-			re.test(tab.unsuspendURL || tab.url)
-		);
+		const matches = await this.matchingOpenTabsForFavRegexWithLiveActive(re);
 
 		if (matches.length === 0) {
 			await this.blurPopupWindow();

@@ -33,13 +33,15 @@ export default function FavBar({
 					aria-label={`${fav.title}, ${shortcutTitle}`}
 					onClick={() => onSelect(fav)}
 				>
-					<span
-						className="favbar-favicon"
-						style={{ backgroundImage: `url(${fav.faviconURL})` }}
-						role="img"
-						aria-hidden="true"
-					/>
-					<span className="favbar-shortcut">{n}</span>
+					<span className="favbar-favicon-wrap">
+						<span
+							className="favbar-favicon"
+							style={{ backgroundImage: `url(${fav.faviconURL})` }}
+							role="img"
+							aria-hidden="true"
+						/>
+						<span className="favbar-shortcut" aria-hidden="true">{n}</span>
+					</span>
 				</button>
 			</li>;
 		})}

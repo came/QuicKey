@@ -195,6 +195,7 @@ export default class App extends React.Component {
 			tabGroups: [],
 			favTabs: [],
 			favTabFilter: null,
+			favBarSelectedIndex: -1,
 			keyboardNavZone: KeyboardZoneSearch,
 			filterbarGroupIndex: -1,
 			enteredListFromFilterbar: false,
@@ -214,7 +215,12 @@ export default class App extends React.Component {
 	{
 		loadFavTabsConfig().then(favTabs => {
 			if (favTabs.length) {
-				this.setState({ favTabs });
+				this.setState(({favBarSelectedIndex}) => ({
+					favTabs,
+					favBarSelectedIndex: favBarSelectedIndex >= favTabs.length
+						? -1
+						: favBarSelectedIndex
+				}));
 			}
 		});
 
@@ -654,6 +660,16 @@ export default class App extends React.Component {
 			? KeyboardZoneSearch
 			: this.state.keyboardNavZone;
 		const nextFavTabFilter = query.trim().length > 0 ? null : this.state.favTabFilter;
+		const favBarVisible = this.openedForSearch &&
+			this.mode === "tabs" &&
+			!query.trim() &&
+			this.state.favTabs.length > 0;
+		let favBarSelectedIndex = favBarVisible ? this.state.favBarSelectedIndex : -1;
+
+		if (favBarVisible && favBarSelectedIndex >= this.state.favTabs.length) {
+			favBarSelectedIndex = this.state.favTabs.length - 1;
+		}
+
 		const matchingItems = this.getMatchingItems(query, filterbarGroupIndex, nextFavTabFilter);
 		const selected = keyboardNavZone === KeyboardZoneFilterbar
 			? -1
@@ -671,6 +687,7 @@ export default class App extends React.Component {
 			filterbarGroupIndex,
 			keyboardNavZone,
 			favTabFilter: nextFavTabFilter,
+			favBarSelectedIndex,
 			enteredListFromFilterbar: resetFilterbar
 				? false
 				: this.state.enteredListFromFilterbar
@@ -699,6 +716,7 @@ export default class App extends React.Component {
 
 			this.setState({
 				favTabFilter: null,
+				favBarSelectedIndex: -1,
 				keyboardNavZone: KeyboardZoneSearch,
 				enteredListFromFilterbar: false,
 				matchingItems,
@@ -730,6 +748,7 @@ export default class App extends React.Component {
 			this.setState({
 				filterbarGroupIndex: -1,
 				favTabFilter: null,
+				favBarSelectedIndex: -1,
 				keyboardNavZone: KeyboardZoneSearch,
 				enteredListFromFilterbar: false,
 				matchingItems,
@@ -1248,6 +1267,7 @@ export default class App extends React.Component {
 			filterbarGroupIndex: -1,
 			enteredListFromFilterbar: false,
 			favTabFilter: null,
+			favBarSelectedIndex: -1,
 			matchingItems: this.getMatchingItems(
 				this.state.query,
 				-1,
@@ -1351,6 +1371,7 @@ export default class App extends React.Component {
 				filterbarGroupIndex: -1,
 				enteredListFromFilterbar: false,
 				favTabFilter: null,
+				favBarSelectedIndex: -1,
 				matchingItems,
 				selected
 			});
@@ -1469,14 +1490,52 @@ export default class App extends React.Component {
 			return -1;
 		}
 
-		if (!/^[1-9]$/.test(event.key)) {
+		if (!/^[0-9]$/.test(event.key)) {
 			return -1;
 		}
 
-		const idx = parseInt(event.key, 10) - 1;
+		const idx = parseInt(event.key, 10);
 
 		return idx < this.state.favTabs.length ? idx : -1;
 	}
+
+
+	handleFavBarModArrow = (
+		event) =>
+	{
+		if (!this.showFavBar() || !this.state.favTabs.length) {
+			return false;
+		}
+
+		const modDown = IsMac ? event.metaKey : event.ctrlKey;
+
+		if (!modDown || event.altKey || event.shiftKey) {
+			return false;
+		}
+
+		const {key} = event;
+
+		if (key !== "ArrowLeft" && key !== "ArrowRight") {
+			return false;
+		}
+
+		event.preventDefault();
+
+		const n = this.state.favTabs.length;
+		let idx = this.state.favBarSelectedIndex;
+
+		if (idx < 0 || idx >= n) {
+			idx = key === "ArrowRight" ? 0 : n - 1;
+		} else {
+			idx = key === "ArrowRight"
+				? (idx + 1) % n
+				: (idx - 1 + n) % n;
+		}
+
+		this.setState({ favBarSelectedIndex: idx });
+
+		return true;
+	};
 
 
 	activateFavTab = async (
@@ -1504,12 +1563,22 @@ export default class App extends React.Component {
 				favTabFilter: { regex: re },
 				filterbarGroupIndex: -1,
 				keyboardNavZone: KeyboardZoneList,
+				favBarSelectedIndex: -1,
 				enteredListFromFilterbar: false
 			}, () => {
 				this.setQuery(this.state.query);
 				this.resultsList?.scrollToRow(0);
 			});
 		}
+	};
+
+
+	onFavChipClick = (
+		fav,
+		index) =>
+	{
+		this.setState({ favBarSelectedIndex: index });
+		this.activateFavTab(fav);
 	};
 
 
@@ -1523,6 +1592,7 @@ export default class App extends React.Component {
 			keyboardNavZone: KeyboardZoneList,
 			filterbarGroupIndex: groupIndex,
 			favTabFilter: null,
+			favBarSelectedIndex: -1,
 			enteredListFromFilterbar: false,
 			selected: -1,
 			matchingItems
@@ -1586,6 +1656,7 @@ export default class App extends React.Component {
 			filterbarGroupIndex: nextIdx,
 			keyboardNavZone: KeyboardZoneList,
 			favTabFilter: null,
+			favBarSelectedIndex: -1,
 			enteredListFromFilterbar: false,
 			matchingItems,
 			selected: -1
@@ -1646,6 +1717,7 @@ export default class App extends React.Component {
 				this.setState({
 					keyboardNavZone: KeyboardZoneSearch,
 					filterbarGroupIndex: -1,
+					favBarSelectedIndex: -1,
 					selected: -1,
 					enteredListFromFilterbar: false,
 					matchingItems: this.getMatchingItems(query, -1, null)
@@ -1668,6 +1740,7 @@ export default class App extends React.Component {
 			this.setState({
 				keyboardNavZone: KeyboardZoneSearch,
 				favTabFilter: null,
+				favBarSelectedIndex: -1,
 				matchingItems: this.getMatchingItems(query, -1, null)
 			}, () => this.searchBox?.focus());
 
@@ -1685,10 +1758,16 @@ export default class App extends React.Component {
 			// an alt-W or alt-shift-W before releasing alt.  it will get set
 			// to true in setSelectedIndex().
 		this.gotMRUKey = false;
+
+		if (this.handleFavBarModArrow(event)) {
+			return true;
+		}
+
 		const favShortcutIndex = this.favTabShortcutIndex(event);
 
 		if (favShortcutIndex >= 0) {
 			event.preventDefault();
+			this.setState({ favBarSelectedIndex: favShortcutIndex });
 			this.activateFavTab(this.state.favTabs[favShortcutIndex]);
 
 			return true;
@@ -1901,7 +1980,8 @@ export default class App extends React.Component {
 			{showFavBar &&
 				<FavBar
 					favs={this.state.favTabs}
-					onSelect={this.activateFavTab}
+					selectedIndex={this.state.favBarSelectedIndex}
+					onSelect={this.onFavChipClick}
 				/>
 			}
 			{showSearchInput &&

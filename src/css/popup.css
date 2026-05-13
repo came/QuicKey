@@ -345,10 +345,10 @@ img {
 
 .favbar {
 	display: flex;
-	gap: 6px;
+	gap: 8px;
 	margin: 4px 5px 2px 5px;
-	padding: 2px 34px 4px 6px;
-	min-height: 30px;
+	padding: 4px 34px 6px 6px;
+	min-height: 44px;
 	list-style: none;
 	border-radius: 4px;
 	align-items: center;
@@ -363,10 +363,10 @@ img {
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	width: 26px;
-	height: 26px;
+	width: 36px;
+	height: 36px;
 	padding: 0;
-	border-radius: 4px;
+	border-radius: 6px;
 	border: none;
 	cursor: pointer;
 	background: var(--background, #ebebeb);
@@ -382,40 +382,19 @@ img {
 	filter: brightness(0.92);
 }
 
-.favbar-favicon-wrap {
-	position: relative;
-	width: 18px;
-	height: 18px;
-	flex-shrink: 0;
+.favbar-chip.selected {
+	box-shadow: 0 0 0 2px var(--background, #fff), 0 0 0 3px var(--color, #000);
 }
 
 .favbar-favicon {
 	display: block;
-	width: 18px;
-	height: 18px;
-	background-size: 16px 16px;
+	width: 28px;
+	height: 28px;
+	flex-shrink: 0;
+	background-size: 26px 26px;
 	background-repeat: no-repeat;
 	background-position: center;
-	border-radius: 2px;
-}
-
-.favbar-shortcut {
-	position: absolute;
-	right: -3px;
-	bottom: -3px;
-	min-width: 10px;
-	height: 10px;
-	padding: 0 2px;
-	border-radius: 2px;
-	background: rgba(0, 0, 0, 0.78);
-	color: #fff;
-	font-size: 7px;
-	font-weight: 700;
-	line-height: 10px;
-	text-align: center;
-	letter-spacing: 0;
-	opacity: 1;
-	box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35);
+	border-radius: 3px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -423,9 +402,8 @@ img {
 		background: var(--background, #444547);
 	}
 
-	.favbar-shortcut {
-		background: rgba(0, 0, 0, 0.88);
-		box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.2);
+	.favbar-chip.selected {
+		box-shadow: 0 0 0 2px var(--background, #202124), 0 0 0 3px var(--color, #fff);
 	}
 }
 

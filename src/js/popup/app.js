@@ -1490,11 +1490,11 @@ export default class App extends React.Component {
 			return -1;
 		}
 
-		if (!/^[0-9]$/.test(event.key)) {
+		if (!/^[1-9]$/.test(event.key)) {
 			return -1;
 		}
 
-		const idx = parseInt(event.key, 10);
+		const idx = parseInt(event.key, 10) - 1;
 
 		return idx < this.state.favTabs.length ? idx : -1;
 	}

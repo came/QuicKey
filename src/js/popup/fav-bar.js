@@ -20,7 +20,10 @@ export default function FavBar({
 		aria-label="Favorite tabs"
 	>
 		{favs.map((fav, index) => {
-			const shortcutTitle = `${modLabel}+${index}`;
+			const shortcutNumber = index + 1;
+			const shortcutHint = shortcutNumber <= 9
+				? ` (${modLabel}+${shortcutNumber})`
+				: "";
 
 			return <li
 				key={`${fav.baseUrl}-${index}`}
@@ -31,8 +34,8 @@ export default function FavBar({
 					className={
 						"favbar-chip" + (selectedIndex === index ? " selected" : "")
 					}
-					title={`${fav.title} (${shortcutTitle})`}
-					aria-label={`${fav.title}, ${shortcutTitle}`}
+					title={fav.title + shortcutHint}
+					aria-label={fav.title + shortcutHint}
 					onClick={() => onSelect(fav, index)}
 				>
 					<span

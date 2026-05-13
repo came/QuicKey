@@ -5,6 +5,8 @@ import ResultsListItem from "./results-list-item";
 import MessageItem from "./message-item";
 import OptionsButton from "./options-button";
 import FilterBar from "./filter-bar";
+import FavBar from "./fav-bar";
+import { loadFavTabsConfig } from "./load-fav-tabs";
 import { connectPopupWindow } from "./popup-window";
 import scoreItems from "./score/score-items";
 import initTabs from "./data/init-tabs";
@@ -19,7 +21,7 @@ import recentTabs from "@/background/recent-tabs";
 import storage from "@/background/quickey-storage";
 import settings from "@/background/settings";
 import { debounce } from "@/background/debounce";
-import { IsFirefox } from "@/background/constants";
+import { IsFirefox, IsMac } from "@/background/constants";
 import * as k from "@/background/constants";
 import _ from "lodash";
 
@@ -188,6 +190,8 @@ export default class App extends React.Component {
 			searchBoxText: query,
 			matchingItems: [],
 			tabGroups: [],
+			favTabs: [],
+			favTabFilter: null,
 			keyboardNavZone: KeyboardZoneSearch,
 			filterbarGroupIndex: -1,
 			enteredListFromFilterbar: false,
@@ -205,6 +209,12 @@ export default class App extends React.Component {
 
 	componentDidMount()
 	{
+		loadFavTabsConfig().then(favTabs => {
+			if (favTabs.length) {
+				this.setState({ favTabs });
+			}
+		});
+
 		this.loadTabs()
 			.then(tabs => {
 					// by the time we get here, the settings promise will
@@ -580,12 +590,15 @@ export default class App extends React.Component {
 				(tabGroups.length === 0 && this.state.keyboardNavZone === KeyboardZoneFilterbar))
 			? KeyboardZoneSearch
 			: this.state.keyboardNavZone;
-		const matchingItems = this.getMatchingItems(query, filterbarGroupIndex);
+		const nextFavTabFilter = query.trim().length > 0 ? null : this.state.favTabFilter;
+		const matchingItems = this.getMatchingItems(query, filterbarGroupIndex, nextFavTabFilter);
 		const selected = keyboardNavZone === KeyboardZoneFilterbar
 			? -1
-			: (query.trim() || (this.props.isPopup && (!this.openedForSearch || this.navigatingRecents)))
+			: (nextFavTabFilter
 				? 0
-				: -1;
+				: (query.trim() || (this.props.isPopup && (!this.openedForSearch || this.navigatingRecents)))
+					? 0
+					: -1);
 
 		this.setState({
 			query,
@@ -594,6 +607,7 @@ export default class App extends React.Component {
 			selected,
 			filterbarGroupIndex,
 			keyboardNavZone,
+			favTabFilter: nextFavTabFilter,
 			enteredListFromFilterbar: resetFilterbar
 				? false
 				: this.state.enteredListFromFilterbar
@@ -604,6 +618,33 @@ export default class App extends React.Component {
 	async clearQuery()
 	{
 		let {searchBoxText} = this.state;
+
+			// ESC with empty search exits favorite-tab disambiguation first
+		if (
+			this.openedForSearch &&
+			this.mode == "tabs" &&
+			this.state.favTabFilter &&
+			!searchBoxText
+		) {
+			this.forceUpdate = true;
+			this.resultsList.scrollToRow(0);
+			const {query} = this.state;
+			const matchingItems = this.getMatchingItems(query, -1, null);
+			const selected = (this.openedForSearch && !query.trim())
+				? -1
+				: (matchingItems.length ? 0 : -1);
+
+			this.setState({
+				favTabFilter: null,
+				keyboardNavZone: KeyboardZoneSearch,
+				enteredListFromFilterbar: false,
+				matchingItems,
+				selected
+			});
+			this.searchBox?.focus();
+
+			return;
+		}
 
 			// first ESC with an empty search clears a tab-group chip filter
 			// instead of closing (progressive reset, like clearing text first).
@@ -618,13 +659,14 @@ export default class App extends React.Component {
 			this.forceUpdate = true;
 			this.resultsList.scrollToRow(0);
 			const {query} = this.state;
-			const matchingItems = this.getMatchingItems(query, -1);
+			const matchingItems = this.getMatchingItems(query, -1, null);
 			const selected = (this.openedForSearch && !query.trim())
 				? -1
 				: (matchingItems.length ? 0 : -1);
 
 			this.setState({
 				filterbarGroupIndex: -1,
+				favTabFilter: null,
 				keyboardNavZone: KeyboardZoneSearch,
 				enteredListFromFilterbar: false,
 				matchingItems,
@@ -671,7 +713,8 @@ export default class App extends React.Component {
 
 	getMatchingItems(
 		query,
-		filterbarGroupIndex = this.state.filterbarGroupIndex)
+		filterbarGroupIndex = this.state.filterbarGroupIndex,
+		favTabFilter = this.state.favTabFilter)
 	{
 			// trim any trailing space so that if the user typed one
 			// word and then hit space, we'll turn that into just one
@@ -686,6 +729,17 @@ export default class App extends React.Component {
 		if (!query) {
 			switch (this.mode) {
 				case "tabs": {
+					if (favTabFilter) {
+						const re = favTabFilter.regex;
+
+						return this.tabs
+							.filter(tab =>
+								tab.url &&
+								typeof tab.sessionId === "undefined" &&
+								re.test(tab.unsuspendURL || tab.url))
+							.sort(sortRecents);
+					}
+
 					const selectedGroup = this.getSelectedTabGroup(filterbarGroupIndex);
 
 					if (!IsFirefox && selectedGroup) {
@@ -1135,7 +1189,10 @@ export default class App extends React.Component {
 			keyboardNavZone: KeyboardZoneSearch,
 			filterbarGroupIndex: -1,
 			enteredListFromFilterbar: false,
-			matchingItems: this.getMatchingItems(this.state.query, -1),
+			matchingItems: this.getMatchingItems(
+				this.state.query,
+				-1,
+				this.state.favTabFilter),
 			...(focusSearch ? { selected: -1 } : {})
 		});
 
@@ -1310,15 +1367,85 @@ export default class App extends React.Component {
 	}
 
 
+	showFavBar()
+	{
+		return this.openedForSearch &&
+			this.mode === "tabs" &&
+			!this.state.query.trim() &&
+			this.state.favTabs.length > 0;
+	}
+
+
+	favTabShortcutIndex(
+		event)
+	{
+		if (!this.showFavBar()) {
+			return -1;
+		}
+
+		const modDown = IsMac ? event.metaKey : event.ctrlKey;
+
+		if (!modDown || event.altKey || event.shiftKey) {
+			return -1;
+		}
+
+		if (!/^[1-9]$/.test(event.key)) {
+			return -1;
+		}
+
+		const idx = parseInt(event.key, 10) - 1;
+
+		return idx < this.state.favTabs.length ? idx : -1;
+	}
+
+
+	activateFavTab = async (
+		fav) =>
+	{
+		const re = fav.urlRegex;
+		const matches = this.tabs.filter(tab =>
+			tab.url &&
+			typeof tab.sessionId === "undefined" &&
+			re.test(tab.unsuspendURL || tab.url)
+		);
+
+		if (matches.length === 0) {
+			await this.blurPopupWindow();
+			const tabOrWindow = await this.sendMessage("createTab", { url: fav.baseUrl });
+
+			await this.closeWindow(false, tabOrWindow);
+		} else if (matches.length === 1) {
+			await this.blurPopupWindow();
+			const tabOrWindow = await this.focusTab(
+				matches[0],
+				false,
+				this.navigatingRecents);
+
+			await this.closeWindow(false, tabOrWindow);
+		} else {
+			this.setState({
+				favTabFilter: { regex: re },
+				filterbarGroupIndex: -1,
+				keyboardNavZone: KeyboardZoneList,
+				enteredListFromFilterbar: false
+			}, () => {
+				this.setQuery(this.state.query);
+				this.resultsList?.scrollToRow(0);
+			});
+		}
+	};
+
+
 	onFilterbarSelect = (
 		groupIndex) =>
 	{
 		const {query} = this.state;
-		const matchingItems = this.getMatchingItems(query, groupIndex);
+		const matchingItems = this.getMatchingItems(query, groupIndex, null);
 
 		this.setState({
 			keyboardNavZone: KeyboardZoneList,
 			filterbarGroupIndex: groupIndex,
+			favTabFilter: null,
 			enteredListFromFilterbar: false,
 			selected: -1,
 			matchingItems
@@ -1376,11 +1503,12 @@ export default class App extends React.Component {
 		const pos = idx + 1;
 		const nextPos = (pos + delta + (n + 1)) % (n + 1);
 		const nextIdx = nextPos - 1;
-		const matchingItems = this.getMatchingItems(query, nextIdx);
+		const matchingItems = this.getMatchingItems(query, nextIdx, null);
 
 		this.setState({
 			filterbarGroupIndex: nextIdx,
 			keyboardNavZone: KeyboardZoneList,
+			favTabFilter: null,
 			enteredListFromFilterbar: false,
 			matchingItems,
 			selected: -1
@@ -1443,7 +1571,7 @@ export default class App extends React.Component {
 					filterbarGroupIndex: -1,
 					selected: -1,
 					enteredListFromFilterbar: false,
-					matchingItems: this.getMatchingItems(query, -1)
+					matchingItems: this.getMatchingItems(query, -1, null)
 				}, () => this.searchBox?.focus());
 
 				return true;
@@ -1460,7 +1588,11 @@ export default class App extends React.Component {
 			!query.trim()
 		) {
 			event.preventDefault();
-			this.setState({ keyboardNavZone: KeyboardZoneSearch }, () => this.searchBox?.focus());
+			this.setState({
+				keyboardNavZone: KeyboardZoneSearch,
+				favTabFilter: null,
+				matchingItems: this.getMatchingItems(query, -1, null)
+			}, () => this.searchBox?.focus());
 
 			return true;
 		}
@@ -1476,6 +1608,14 @@ export default class App extends React.Component {
 			// an alt-W or alt-shift-W before releasing alt.  it will get set
 			// to true in setSelectedIndex().
 		this.gotMRUKey = false;
+		const favShortcutIndex = this.favTabShortcutIndex(event);
+
+		if (favShortcutIndex >= 0) {
+			event.preventDefault();
+			this.activateFavTab(this.state.favTabs[favShortcutIndex]);
+
+			return true;
+		}
 
 		if (this.handleFilterbarKeyDown(event)) {
 			return true;
@@ -1662,6 +1802,7 @@ export default class App extends React.Component {
 			filterbarGroupIndex
 		} = this.state;
 		const showSearchInput = this.showSearchInput();
+		const showFavBar = this.showFavBar();
 		const showFilterBar = this.openedForSearch && !IsFirefox && this.mode === "tabs" &&
 			tabGroups.length > 0 && !query.trim();
 		const showTabGroupInTabList = !IsFirefox && this.mode === "tabs" &&
@@ -1695,6 +1836,12 @@ export default class App extends React.Component {
 				<OptionsButton
 					newSettingsAvailable={newSettingsAvailable}
 					onClick={this.onOptionsClick}
+				/>
+			}
+			{showFavBar &&
+				<FavBar
+					favs={this.state.favTabs}
+					onSelect={this.activateFavTab}
 				/>
 			}
 			{showFilterBar &&

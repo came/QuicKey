@@ -1,0 +1,17 @@
+[
+	{
+		"title": "Gmail",
+		"baseUrl": "https://mail.google.com/",
+		"urlRegex": "^https://mail\\.google\\.com/"
+	},
+	{
+		"title": "Calendar",
+		"baseUrl": "https://calendar.google.com/",
+		"urlRegex": "^https://calendar\\.google\\.com/"
+	},
+	{
+		"title": "GitHub",
+		"baseUrl": "https://github.com/",
+		"urlRegex": "^https://github\\.com/"
+	}
+]

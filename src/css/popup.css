@@ -346,36 +346,35 @@ img {
 .favbar {
 	display: flex;
 	flex-wrap: nowrap;
+	justify-content: flex-start;
+	align-items: center;
 	gap: 6px;
 	box-sizing: border-box;
 	width: calc(100% - 10px);
 	margin: 4px 5px 2px 5px;
 	padding: 4px 34px 6px 6px;
-	min-height: 40px;
+	min-height: 44px;
 	list-style: none;
 	border-radius: 4px;
-	align-items: center;
 }
 
 .favbar-item {
 	list-style: none;
-	flex: 1 1 0;
-	min-width: 0;
+	flex: 0 0 auto;
 	display: flex;
 	align-items: center;
-	justify-content: center;
+	justify-content: flex-start;
 }
 
 .favbar-chip {
 	display: flex;
-	align-items: stretch;
-	justify-content: stretch;
+	align-items: center;
+	justify-content: center;
 	box-sizing: border-box;
-	width: 100%;
-	max-width: 52px;
-	aspect-ratio: 1;
-	height: auto;
-	padding: 4px;
+	width: 36px;
+	height: 36px;
+	flex: 0 0 auto;
+	padding: 0;
 	border-radius: 6px;
 	border: none;
 	cursor: pointer;
@@ -398,10 +397,10 @@ img {
 
 .favbar-favicon {
 	display: block;
-	flex: 1;
-	min-width: 0;
-	min-height: 0;
-	background-size: contain;
+	width: 28px;
+	height: 28px;
+	flex-shrink: 0;
+	background-size: 26px 26px;
 	background-repeat: no-repeat;
 	background-position: center;
 	border-radius: 3px;

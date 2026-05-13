@@ -346,8 +346,8 @@ img {
 .favbar {
 	display: flex;
 	gap: 6px;
-	margin: 0 5px 2px 5px;
-	padding: 2px 6px 4px 6px;
+	margin: 4px 5px 2px 5px;
+	padding: 2px 34px 4px 6px;
 	min-height: 30px;
 	list-style: none;
 	border-radius: 4px;

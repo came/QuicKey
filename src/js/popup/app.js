@@ -1821,6 +1821,12 @@ export default class App extends React.Component {
 			onKeyDown={this.onKeyDown}
 			onKeyUp={this.onKeyUp}
 		>
+			{showFavBar &&
+				<FavBar
+					favs={this.state.favTabs}
+					onSelect={this.activateFavTab}
+				/>
+			}
 			{showSearchInput &&
 				<SearchBox
 					autoFocus
@@ -1836,12 +1842,6 @@ export default class App extends React.Component {
 				<OptionsButton
 					newSettingsAvailable={newSettingsAvailable}
 					onClick={this.onOptionsClick}
-				/>
-			}
-			{showFavBar &&
-				<FavBar
-					favs={this.state.favTabs}
-					onSelect={this.activateFavTab}
 				/>
 			}
 			{showFilterBar &&

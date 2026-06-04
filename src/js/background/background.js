@@ -49,6 +49,35 @@ const MessageHandlers = {
 	},
 	restoreSession: ({sessionID}) => chrome.sessions.restore(sessionID),
 	createWindow: ({url}) => chrome.windows.create({ url }),
+	createFocusedTab: async ({url}) => {
+		const tabOptions = { url, active: true };
+
+		if (Number.isInteger(activeTab?.windowId)) {
+			tabOptions.windowId = activeTab.windowId;
+		}
+
+		let tab;
+
+		try {
+			tab = await chrome.tabs.create(tabOptions);
+		} catch (error) {
+			if (!Number.isInteger(tabOptions.windowId)) {
+				throw error;
+			}
+
+			delete tabOptions.windowId;
+			tab = await chrome.tabs.create(tabOptions);
+		}
+
+		try {
+			await chrome.windows.update(tab.windowId, { focused: true });
+		} catch (error) {
+			tracker.exception(error);
+			console.error(error);
+		}
+
+		return tab;
+	},
 	createTab: ({url}) => chrome.tabs.create({ url }),
 	setURL: ({tabID, url}) => chrome.tabs.update(tabID, { url })
 };

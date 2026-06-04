@@ -12,7 +12,7 @@ import scoreItems from "./score/score-items";
 import initTabs from "./data/init-tabs";
 import getBookmarks from "./data/get-bookmarks";
 import getHistory from "./data/get-history";
-import addURLs from "./data/add-urls";
+import addURLs, { faviconDisplayURLForTab } from "./data/add-urls";
 import { loadPinyin } from "./data/add-pinyin";
 import shortcuts from "./shortcuts/popup-shortcuts";
 import handleRef from "@/lib/handle-ref";
@@ -37,6 +37,7 @@ const CommandQueryPattern = /^\/[bh]?$/i;
 const KeyboardZoneSearch = "search";
 const KeyboardZoneFilterbar = "filterbar";
 const KeyboardZoneList = "list";
+const FavBarModKey = IsMac ? "Meta" : "Control";
 const NoTabGroupChipId = -2;
 const NoTabGroupTitle = "No Tabgroup";
 const NoRecentTabsMessage = [{
@@ -89,6 +90,35 @@ function sortRecents(
 }
 
 
+function pickMatchingTabForFavicon(
+	matchingTabs,
+	currentWindowId)
+{
+	if (!matchingTabs.length) {
+		return null;
+	}
+
+	const inCurrentWindow = Number.isInteger(currentWindowId)
+		? matchingTabs.filter(t => t.windowId === currentWindowId)
+		: [];
+
+	const pool = inCurrentWindow.length ? inCurrentWindow : matchingTabs;
+
+	const active = pool.find(t => t.active);
+
+	if (active) {
+		return active;
+	}
+
+	return [...pool].sort((a, b) => {
+		const ta = a.lastAccessed ?? a.lastVisit ?? 0;
+		const tb = b.lastAccessed ?? b.lastVisit ?? 0;
+
+		return tb - ta;
+	})[0];
+}
+
+
 function sortHistoryItems(
 	a,
 	b)
@@ -129,6 +159,7 @@ export default class App extends React.Component {
 	navigatingRecents = false;
 	gotModifierUp = false;
 	gotMRUKey = false;
+	gotFavBarModKey = false;
 	mruModifier = "Alt";
 	resultsList = null;
 	searchBox = null;
@@ -143,6 +174,8 @@ export default class App extends React.Component {
 		// initTabs() removes the active tab from this.tabs; keep a copy with
 		// addURLs() applied so favorite-tab regex matching still sees it.
 	lastExcludedActiveTab = null;
+	favTabsBaseConfig = null;
+	currentBrowserWindowId = null;
 
 
 	constructor(props, context)
@@ -214,9 +247,11 @@ export default class App extends React.Component {
 	componentDidMount()
 	{
 		loadFavTabsConfig().then(favTabs => {
+			this.favTabsBaseConfig = favTabs;
+
 			if (favTabs.length) {
 				this.setState(({favBarSelectedIndex}) => ({
-					favTabs,
+					favTabs: this.applyFavTabDynamicFaviconsFromBase(favTabs),
 					favBarSelectedIndex: favBarSelectedIndex >= favTabs.length
 						? -1
 						: favBarSelectedIndex
@@ -435,12 +470,15 @@ export default class App extends React.Component {
 				this.lastExcludedActiveTab = activeCopy;
 			}
 
-			const currentWindowID = activeTab && activeTab.windowId;
+			const currentWindowID = Number.isInteger(activeTab?.windowId)
+				? activeTab.windowId
+				: null;
 				// this promise chain starts with settingsPromise, so by
 				// the time we're, that's already resolved and has set
 				// this.settings.  an ugly side effect, but easier than
 				// passing the settings along down the chain.
-			const recentsFilter = this.settings[k.CurrentWindowLimitRecents.Key]
+			const recentsFilter = this.settings[k.CurrentWindowLimitRecents.Key] &&
+					currentWindowID != null
 				? ({lastVisit, windowId}) => lastVisit && windowId === currentWindowID
 				: ({lastVisit, windowId}) => lastVisit;
 
@@ -457,7 +495,8 @@ export default class App extends React.Component {
 					: NoRecentTabsMessage;
 			}
 
-			const searchableTabs = this.settings[k.CurrentWindowLimitSearch.Key]
+			const searchableTabs = this.settings[k.CurrentWindowLimitSearch.Key] &&
+					currentWindowID != null
 					// limit the tabs list to those in the current
 					// window.  since the limit search option is linked
 					// to limit recents, we know the recents are a subset
@@ -506,23 +545,19 @@ export default class App extends React.Component {
 				}
 			}
 
-			if (this.settings[k.CurrentWindowLimitSearch.Key]) {
-					// limit the tabs list to those in the current
-					// window.  since the limit search option is linked
-					// to limit recents, we know the recents are a subset
-					// of the filtered searchable list, so when
-					// loadPromisedItems() calls scoreItems() after this
-					// promise chain is done, the recent tabs are
-					// guaranteed to receive all the scoring keys, like
-					// score, scores, etc.
-				return searchableTabs;
-			} else {
-				return searchableTabs;
-			}
+				// searchableTabs is either all tabs or only those in the
+				// current window; loadPromisedItems() will score them next.
+			this.currentBrowserWindowId = currentWindowID;
+
+			return searchableTabs;
 		};
 
 			// pass true to always force a reload
-		return this.loadPromisedItems(loader, "tabs", true);
+		const tabsPromise = this.loadPromisedItems(loader, "tabs", true);
+
+		tabsPromise.then(() => this.refreshFavTabFaviconsInState());
+
+		return tabsPromise;
 	};
 
 
@@ -641,6 +676,43 @@ export default class App extends React.Component {
 		}
 
 		return list;
+	}
+
+
+	applyFavTabDynamicFaviconsFromBase(
+		baseList)
+	{
+		if (!baseList?.length) {
+			return [];
+		}
+
+		const windowId = this.currentBrowserWindowId;
+
+		return baseList.map(fav => {
+			if (fav.explicitFavicon) {
+				return {...fav};
+			}
+
+			const matches = this.matchingOpenTabsForFavRegex(fav.urlRegex);
+			const pick = pickMatchingTabForFavicon(matches, windowId);
+			const faviconURL = pick
+				? faviconDisplayURLForTab(pick)
+				: fav.fallbackFaviconURL;
+
+			return {...fav, faviconURL};
+		});
+	}
+
+
+	refreshFavTabFaviconsInState()
+	{
+		if (!this.favTabsBaseConfig?.length) {
+			return;
+		}
+
+		this.setState({
+			favTabs: this.applyFavTabDynamicFaviconsFromBase(this.favTabsBaseConfig)
+		});
 	}
 
 
@@ -813,8 +885,15 @@ export default class App extends React.Component {
 				case "tabs": {
 					if (favTabFilter) {
 						const re = favTabFilter.regex;
+						const matched = this.matchingOpenTabsForFavRegex(re);
 
-						return this.matchingOpenTabsForFavRegex(re);
+							// merged tabs (excluded active / live active) never go through
+							// loadPromisedItems scoring; without scores + hitMasks,
+							// ResultsListItem crashes (e.g. _.toPairs in dev tooltips).
+						return scoreItems(
+							matched,
+							tokens,
+							this.settings[k.UsePinyin.Key]);
 					}
 
 					const selectedGroup = this.getSelectedTabGroup(filterbarGroupIndex);
@@ -1171,6 +1250,29 @@ export default class App extends React.Component {
 	};
 
 
+	async getFallbackBrowsingTab()
+	{
+			// when the service worker restarts, the background's activeTab can be
+			// unset while the popup is open.  lastFocusedWindow may be the QuicKey
+			// window.  avoid chrome.windows.* here — it requires the "windows"
+			// permission, which this extension does not declare.
+		try {
+			const tabs = await chrome.tabs.query({ active: true });
+			const candidates = tabs
+				.filter(t => {
+					const url = t.url || t.pendingUrl || t.documentUrl || "";
+
+					return t.id != null && url && !url.startsWith(k.PopupURL);
+				})
+				.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
+
+			return candidates[0] || null;
+		} catch {
+			return null;
+		}
+	}
+
+
 	getActiveTab(
 		blurred = false)
 	{
@@ -1179,12 +1281,26 @@ export default class App extends React.Component {
 				// returns the popup when the user manually focuses another
 				// window.  lastFocusedWindow returns the correct window.
 			return chrome.tabs.query({ active: true, lastFocusedWindow: true })
-				.then(([activeTab]) => activeTab);
-		} else {
-				// since we're in a popup, get the active tab from the
-				// background, which recorded it before opening this window
-			return this.sendMessage("getActiveTab");
+				.then(([activeTab]) => {
+					const tabUrl = activeTab?.url || activeTab?.documentUrl || "";
+
+					if (tabUrl.startsWith(k.PopupURL)) {
+						return this.sendMessage("getActiveTab")
+							.then(tab => (tab && Number.isInteger(tab.windowId))
+								? tab
+								: this.getFallbackBrowsingTab());
+					}
+
+					return activeTab;
+				});
 		}
+
+			// since we're in a popup, get the active tab from the
+			// background, which recorded it before opening this window
+		return this.sendMessage("getActiveTab")
+			.then(tab => (tab && Number.isInteger(tab.windowId))
+				? tab
+				: this.getFallbackBrowsingTab());
 	}
 
 
@@ -1294,6 +1410,7 @@ export default class App extends React.Component {
 			// the list is selected.
 		this.gotModifierUp = false;
 		this.gotMRUKey = !focusSearch;
+		this.gotFavBarModKey = false;
 
 			// get the latest settings, in case they've changed, so that
 			// they'll be available in loadTabs()
@@ -1453,7 +1570,6 @@ export default class App extends React.Component {
 		}
 	}
 
-
 	handleListRef = handleRef("resultsList", this);
 
 
@@ -1538,6 +1654,37 @@ export default class App extends React.Component {
 	};
 
 
+	handleFavBarEnter = (
+		event) =>
+	{
+		if (
+			!this.showFavBar() ||
+			event.key !== "Enter" ||
+			event.altKey ||
+			event.ctrlKey ||
+			event.metaKey
+		) {
+			return false;
+		}
+
+		const {selected, favBarSelectedIndex, favTabs} = this.state;
+
+		if (
+			selected !== -1 ||
+			favBarSelectedIndex < 0 ||
+			favBarSelectedIndex >= favTabs.length
+		) {
+			return false;
+		}
+
+		event.preventDefault();
+		this.gotFavBarModKey = false;
+		this.activateFavTab(favTabs[favBarSelectedIndex]);
+
+		return true;
+	};
+
+
 	activateFavTab = async (
 		fav) =>
 	{
@@ -1546,7 +1693,7 @@ export default class App extends React.Component {
 
 		if (matches.length === 0) {
 			await this.blurPopupWindow();
-			const tabOrWindow = await this.sendMessage("createTab", { url: fav.baseUrl });
+			const tabOrWindow = await this.sendMessage("createFocusedTab", { url: fav.baseUrl });
 
 			await this.closeWindow(false, tabOrWindow);
 		} else if (matches.length === 1) {
@@ -1617,8 +1764,15 @@ export default class App extends React.Component {
 				// was, limiting it to the current items length, in case the
 				// user had closed the very last item in the list.
 			this.loadTabs()
-				.then(() => this.setState(({matchingItems}) =>
-					({ selected: Math.min(selected, matchingItems.length - 1) })));
+				.then(() => this.setState(({matchingItems}) => ({
+					...(this.favTabsBaseConfig?.length
+						? {
+							favTabs: this.applyFavTabDynamicFaviconsFromBase(
+								this.favTabsBaseConfig)
+						}
+						: {}),
+					selected: Math.min(selected, matchingItems.length - 1)
+				})));
 		}
 	};
 
@@ -1760,8 +1914,12 @@ export default class App extends React.Component {
 		this.gotMRUKey = false;
 
 		if (this.handleFavBarModArrow(event)) {
+			this.gotFavBarModKey = true;
+
 			return true;
 		}
+
+		this.gotFavBarModKey = false;
 
 		const favShortcutIndex = this.favTabShortcutIndex(event);
 
@@ -1770,6 +1928,10 @@ export default class App extends React.Component {
 			this.setState({ favBarSelectedIndex: favShortcutIndex });
 			this.activateFavTab(this.state.favTabs[favShortcutIndex]);
 
+			return true;
+		}
+
+		if (this.handleFavBarEnter(event)) {
 			return true;
 		}
 
@@ -1785,6 +1947,23 @@ export default class App extends React.Component {
 	onKeyUp = async (
 		event) =>
 	{
+		if (event.key == FavBarModKey) {
+			if (this.gotFavBarModKey) {
+				const {selected, favBarSelectedIndex, favTabs} = this.state;
+
+				if (
+					this.showFavBar() &&
+					selected === -1 &&
+					favBarSelectedIndex >= 0 &&
+					favBarSelectedIndex < favTabs.length
+				) {
+					await this.activateFavTab(favTabs[favBarSelectedIndex]);
+				}
+			}
+
+			this.gotFavBarModKey = false;
+		}
+
 		if (event.key == this.mruModifier) {
 			if (!this.gotModifierUp && this.gotMRUKey && this.state.selected > -1) {
 				const selectedItem = this.state.matchingItems[this.state.selected];

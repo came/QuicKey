@@ -81,8 +81,11 @@ export default function(
 	function initItems(
 		items)
 	{
-		if (items.length && !items[0].scores) {
-			items.forEach(function(item) {
+			// initialize each item missing score structs.  a mixed list can
+			// appear when favorite-tab matching merges unscored tabs (e.g. the
+			// active tab) with items already scored in loadPromisedItems().
+		items.forEach(function(item) {
+			if (!item.scores) {
 				item.score = 0;
 				item.scores = {};
 				item.hitMasks = {};
@@ -91,8 +94,8 @@ export default function(
 					item.scores[key] = 0;
 					item.hitMasks[key] = [];
 				});
-			});
-		}
+			}
+		});
 	}
 
 

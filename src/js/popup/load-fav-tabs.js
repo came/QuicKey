@@ -45,9 +45,11 @@ function parseFavTabs(
 			continue;
 		}
 
+		const explicitFavicon = typeof favicon === "string" && !!favicon.trim();
+
 		let faviconURL;
 
-		if (typeof favicon === "string" && favicon.trim()) {
+		if (explicitFavicon) {
 			faviconURL = favicon.trim();
 		} else if (IsFirefox) {
 			faviconURL = DefaultFaviconPath;
@@ -71,6 +73,8 @@ function parseFavTabs(
 			title: title.trim(),
 			baseUrl: normalizedBase,
 			urlRegex: pattern,
+			explicitFavicon,
+			fallbackFaviconURL: faviconURL,
 			faviconURL
 		});
 	}

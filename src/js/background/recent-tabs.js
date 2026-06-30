@@ -1,5 +1,10 @@
 import addURLs from "@/popup/data/add-urls";
 import {getRelativeTime} from "@/lib/get-relative-time";
+import {
+	getActivePopupTrace,
+	logPopupTrace,
+	logPopupTraceSpan
+} from "@/lib/popup-trace";
 import storage from "./quickey-storage";
 import pageTrackers from "./page-trackers";
 import {MinTabDwellTime, PopupURL} from "./constants";
@@ -271,13 +276,69 @@ function getAll(
 	includeClosedTabs)
 {
 const t = performance.now();
+	const trace = getActivePopupTrace();
+
+	logPopupTrace(trace, "recentTabs.getAll.start", { includeClosedTabs });
 
 	return storage.get(data => {
-		return Promise.all([
-			chrome.tabs.query({}),
-			includeClosedTabs ? chrome.sessions.getRecentlyClosed() : []
-		])
+		logPopupTraceSpan(trace, "recentTabs.getAll.storageRead.done", t, {
+			tabIDs: data.tabIDs?.length
+		});
+
+		const apisStart = performance.now();
+
+		logPopupTrace(trace, "recentTabs.getAll.chromeAPIs.start");
+
+			// NOTE: these Chrome API calls run while we still hold the storage lock
+			// (storage.get keeps it for the whole callback), so any background
+			// recentTabs.add/remove triggered by the popup-open focus change is
+			// blocked until they resolve.  watch storage.lock.acquired's lockWaitMs
+			// on those tasks to see contention.  Each API is traced separately so
+			// chromeAPIs.done spanMs (Promise.all wall time) ≈ max(tabsQuery, sessions).
+		const tabsQueryStart = performance.now();
+
+		logPopupTrace(trace, "recentTabs.getAll.tabsQuery.start");
+
+		const freshTabsPromise = chrome.tabs.query({})
+			.then(freshTabs => {
+				logPopupTraceSpan(trace, "recentTabs.getAll.tabsQuery.done",
+					tabsQueryStart,
+					{ openTabCount: freshTabs.length }
+				);
+
+				return freshTabs;
+			});
+
+		let closedTabsPromise;
+
+		if (includeClosedTabs) {
+			const sessionsStart = performance.now();
+
+			logPopupTrace(trace, "recentTabs.getAll.sessions.start");
+
+			closedTabsPromise = chrome.sessions.getRecentlyClosed()
+				.then(closedTabs => {
+					logPopupTraceSpan(trace, "recentTabs.getAll.sessions.done",
+						sessionsStart,
+						{ closedSessionCount: closedTabs.length }
+					);
+
+					return closedTabs;
+				});
+		} else {
+			logPopupTrace(trace, "recentTabs.getAll.sessions.skipped");
+			closedTabsPromise = Promise.resolve([]);
+		}
+
+		return Promise.all([freshTabsPromise, closedTabsPromise])
 			.then(([freshTabs, closedTabs]) => {
+				logPopupTraceSpan(trace, "recentTabs.getAll.chromeAPIs.done", apisStart, {
+					openTabCount: freshTabs.length,
+					closedSessionCount: closedTabs.length,
+					note: "spanMs is Promise.all wall time (max of tabsQuery and sessions)"
+				});
+
+				const mergeStart = performance.now();
 				const {tabIDs} = data;
 				const tabsByURL = {};
 				const {tabsByID} = data;
@@ -348,10 +409,16 @@ const t = performance.now();
 					// returned, to make the recents menu render faster.
 				storage.set(() => { tabsByID });
 
+				logPopupTraceSpan(trace, "recentTabs.getAll.mergeTabs.done", mergeStart, {
+					tabCount: tabs.length
+				});
+				logPopupTraceSpan(trace, "recentTabs.getAll.done", t, {
+					tabCount: tabs.length
+				});
 DEBUG && console.log("getAll took", performance.now() - t, "ms");
 				return tabs;
 			});
-	});
+	}, "getAll");
 }
 
 

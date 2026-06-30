@@ -3,6 +3,7 @@ import {HidePopupBehavior, IsFirefox, PopupInnerHeight, PopupInnerWidth, PopupUR
 import {calcBounds} from "@/background/popup-utils";
 import {popupEmitter} from "@/background/popup-emitter";
 import {connect} from "@/lib/ipc";
+import { logPopupTrace } from "@/lib/popup-trace";
 
 
 const {Behind, Tab, Minimize} = HidePopupBehavior;
@@ -88,16 +89,22 @@ async function getExistingPopupID()
 
 
 async function createPopup(
-	options)
+	options,
+	trace)
 {
 	const defaultOptions = {
 		type: "popup",
 		focused: true
 	};
 
+	logPopupTrace(trace, "chrome.windows.create.start");
 	const window = await chrome.windows.create({
 		...defaultOptions,
 		...options,
+	});
+	logPopupTrace(trace, "chrome.windows.create.done", {
+		windowId: window.id,
+		tabId: window.tabs[0].id
 	});
 
 	windowID = window.id;
@@ -111,10 +118,13 @@ async function createPopup(
 async function create(
 	activeTab,
 	props = {},
-	alignment)
+	alignment,
+	trace)
 {
+	logPopupTrace(trace, "popupWindow.create.close.before");
 		// close any existing window, in case one was still open
 	await close();
+	logPopupTrace(trace, "popupWindow.create.close.after");
 
 	const propsJSON = JSON.stringify(props);
 		// get the full URL with the extension ID in it so that we can
@@ -122,7 +132,11 @@ async function create(
 	const url = `${PopupURL}?${new URLSearchParams({ props: propsJSON })}`;
 		// we won't have an activeTab if the user is opening the popup with
 		// a devtools window in the foreground
+	logPopupTrace(trace, "popupWindow.create.getWindow.before");
 	const targetWindow = await getWindow(activeTab);
+	logPopupTrace(trace, "popupWindow.create.getWindow.after", {
+		windowId: targetWindow?.id
+	});
 	const bounds = calcBounds(
 		props.navigatingRecents ? null : targetWindow,
 		{
@@ -134,9 +148,10 @@ async function create(
 	let window;
 
 	if (hideBehavior !== Tab) {
-		window = await createPopup({ url, ...bounds });
+		window = await createPopup({ url, ...bounds }, trace);
 	} else {
 			// first create a tab in the last unfocused window
+		logPopupTrace(trace, "popupWindow.create.hideInTabMode.start");
 		const lastWindow = await getLastWindow();
 		const tab = await chrome.tabs.create({
 			url,
@@ -151,7 +166,8 @@ async function create(
 
 			// calling show() will create a new popup window and move the
 			// QuicKey tab to it
-		window = await show(activeTab);
+		window = await show(activeTab, alignment, trace);
+		logPopupTrace(trace, "popupWindow.create.hideInTabMode.done");
 	}
 
 	const [popupTab] = window.tabs;
@@ -160,6 +176,7 @@ async function create(
 	const heightDelta = PopupInnerHeight - innerHeight;
 
 	if (widthDelta || heightDelta) {
+		logPopupTrace(trace, "popupWindow.create.sizeAdjust", { widthDelta, heightDelta });
 			// the current adjustments weren't enough to hit the target size,
 			// so update them with the latest deltas, and then adjust the
 			// popup size
@@ -181,6 +198,7 @@ async function create(
 
 	lastActiveTab = activeTab;
 	isVisible = true;
+	logPopupTrace(trace, "popupWindow.create.isVisible=true (window should appear)");
 
 		// after opening the popup, we want to remove its entry from the
 		// history, since it's not a real webpage.  doing this in a timeout
@@ -194,8 +212,10 @@ async function create(
 
 async function show(
 	activeTab,
-	alignment)
+	alignment,
+	trace)
 {
+	logPopupTrace(trace, "popupWindow.show.start", { isVisible, isHiddenInTab });
 	const targetWindow = await getWindow(activeTab);
 	const bounds = calcBounds(
 		targetWindow,
@@ -218,23 +238,29 @@ async function show(
 				// won't move back to the focused window after it's shown while
 				// navigating recents.
 			if (hideBehavior == "minimize" && !isVisible) {
+				logPopupTrace(trace, "popupWindow.show.minimizePreUpdate");
 				await chrome.windows.update(windowID, { focused: true, left: bounds.left, top: bounds.top });
 			}
 
 				// we seem to have to pass width and height here, even if they
 				// haven't changed, to keep the window from shifting size
+			logPopupTrace(trace, "chrome.windows.update.show.start", { windowID });
 			window = await chrome.windows.update(windowID, { focused: true, ...bounds });
+			logPopupTrace(trace, "chrome.windows.update.show.done", { windowId: window?.id });
 		} else {
 				// create a popup window with the tab that's hiding in another
 				// window, instead of passing in a URL.  that will move the
 				// existing tab into the new popup.
-			window = await createPopup({ tabId: tabID, ...bounds });
+			window = await createPopup({ tabId: tabID, ...bounds }, trace);
 		}
-	} catch (e) {}
+	} catch (e) {
+		logPopupTrace(trace, "popupWindow.show.error", String(e));
+	}
 
 	lastActiveTab = activeTab;
 	isVisible = true;
 	isHiddenInTab = false;
+	logPopupTrace(trace, "popupWindow.show.isVisible=true (window should appear)");
 
 	popupEmitter.emit("show", { window });
 

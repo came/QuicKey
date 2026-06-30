@@ -1,4 +1,5 @@
 import trackers from "./page-trackers";
+import { getActivePopupTrace, logPopupTrace } from "@/lib/popup-trace";
 
 
 const StorageKeys = [
@@ -135,10 +136,34 @@ DEBUG && console.error(`Storage error: ${failure}`, storage);
 
 	function doTask(
 		task,
-		saveResult)
+		saveResult,
+		label)
 	{
+			// timestamp before we even ask for the lock, so we can measure how
+			// long we sat waiting for another holder (e.g. recentTabs.add on a
+			// tab switch) to release it.  a large lockWaitMs is the smoking gun
+			// for the popup's variable open time.
+		const requestedAt = performance.now();
+
 		return navigator.locks.request(lockName, async () => {
+			const trace = getActivePopupTrace();
+			const lockWaitMs = Math.round(performance.now() - requestedAt);
+
+			logPopupTrace(trace, "storage.lock.acquired", {
+				name,
+				label,
+				lockWaitMs
+			});
+
+			const readStart = performance.now();
 			const { data } = await chrome.storage.local.get(null);
+
+			logPopupTrace(trace, "storage.read.done", {
+				name,
+				label,
+				readMs: Math.round(performance.now() - readStart)
+			});
+
 			let result;
 
 			try {
@@ -163,6 +188,14 @@ DEBUG && console.error(`Storage error: ${failure}`, storage);
 				console.error(error);
 
 				throw error;
+			} finally {
+					// total time the lock was held; this is what other callers
+					// (popup getAll, background add/remove) are blocked behind.
+				logPopupTrace(trace, "storage.lock.released", {
+					name,
+					label,
+					heldMs: Math.round(performance.now() - readStart)
+				});
 			}
 
 			return result;
@@ -171,19 +204,21 @@ DEBUG && console.error(`Storage error: ${failure}`, storage);
 
 
 	function set(
-		task)
+		task,
+		label)
 	{
-		return doTask(task, true);
+		return doTask(task, true, label);
 	}
 
 
 	function get(
-		task = returnData)
+		task = returnData,
+		label)
 	{
 			// if a function isn't passed in, use a noop function that will
 			// just return the data as a promise, so the caller can handle
 			// it in a then() chain
-		return doTask(task, false);
+		return doTask(task, false, label);
 	}
 
 

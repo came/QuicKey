@@ -8,6 +8,12 @@ import storage from "@/background/quickey-storage";
 import settings from "@/background/settings";
 import trackers from "@/background/page-trackers";
 import { debounce } from "@/background/debounce";
+import {
+	getActivePopupTrace,
+	logPopupTrace,
+	startPopupTrace,
+	tracePropsForPopup
+} from "@/lib/popup-trace";
 import * as k from "@/background/constants";
 
 if (globalThis.DEBUG) {
@@ -201,8 +207,15 @@ function handleTabActivated({
 
 
 function handleCommand(
-	command)
+	command,
+	trace = getActivePopupTrace())
 {
+	if (!trace) {
+		trace = startPopupTrace(command);
+	}
+
+	logPopupTrace(trace, "handleCommand", { command });
+
 	switch (command) {
 		case OpenPopupCommand:
 		case FocusPopupCommand:
@@ -213,21 +226,30 @@ function handleCommand(
 				// alt-Q.  without waiting, the second key press would find the
 				// first one hadn't finished opening yet and tell the partially
 				// loaded popup to close and open a new one.  rinse and repeat.
+			logPopupTrace(trace, "openPopupWindow.queued");
 			lastOpenPromise = lastOpenPromise
-				.finally(() => openPopupWindow(command === FocusPopupCommand));
+				.finally(() => {
+					logPopupTrace(trace, "openPopupWindow.start");
+					return openPopupWindow(command === FocusPopupCommand, trace)
+						.finally(() => logPopupTrace(trace, "openPopupWindow.done"));
+				});
 			break;
 
 		case PreviousTabCommand:
 		case NextTabCommand:
+			logPopupTrace(trace, "navigateRecents.queued");
 			lastTogglePromise = lastTogglePromise
 				.finally(() => navigateRecents(
 					command === PreviousTabCommand ? -1 : 1,
-					currentWindowLimitRecents
+					currentWindowLimitRecents,
+					trace
 				));
 			break;
 
 		case ToggleTabsCommand:
+			logPopupTrace(trace, "toggleRecentTabs.start");
 			toggleRecentTabs(true);
+			logPopupTrace(trace, "toggleRecentTabs.done (sync dispatch)");
 			break;
 	}
 }
@@ -249,7 +271,8 @@ function sendPopupMessage(
 
 
 async function openPopupWindow(
-	focusSearch = false)
+	focusSearch = false,
+	trace = getActivePopupTrace())
 {
 		// we used to set activeTab directly here, and then change it back to the
 		// previous value in the last branch below.  that caused issues when we
@@ -258,21 +281,45 @@ async function openPopupWindow(
 		// awaiting isOpen().  the second invocation would then cache the previous
 		// tab as the popup as well, causing it to send showWindow, which would
 		// then reset the selection, making it impossible to move down quickly.
+	logPopupTrace(trace, "tabs.query.start");
 	const [currentActiveTab] = await chrome.tabs.query({
 		active: true,
 		lastFocusedWindow: true
 	});
+	logPopupTrace(trace, "tabs.query.done", {
+		tabId: currentActiveTab?.id,
+		windowId: currentActiveTab?.windowId
+	});
 
-	if (!(await popupWindow.isOpen())) {
+	logPopupTrace(trace, "popupWindow.isOpen.start");
+	const popupIsOpen = await popupWindow.isOpen();
+	logPopupTrace(trace, "popupWindow.isOpen.done", { popupIsOpen });
+
+	if (!popupIsOpen) {
 		activeTab = currentActiveTab;
 
 			// the popup window isn't open, so create a new one.  tell it whether
 			// to focus the search box or navigate recents.
+		logPopupTrace(trace, "popupWindow.create.start", {
+			focusSearch,
+			navigatingRecents
+		});
 		return popupWindow.create(
 			activeTab,
-			{ focusSearch, navigatingRecents },
-			navigatingRecents ? "right-center" : "center-center"
-		);
+			{
+				focusSearch,
+				navigatingRecents,
+				...tracePropsForPopup(trace)
+			},
+			navigatingRecents ? "right-center" : "center-center",
+			trace
+		).then(window => {
+			logPopupTrace(trace, "popupWindow.create.done", {
+				windowId: window?.id,
+				tabId: window?.tabs?.[0]?.id
+			});
+			return window;
+		});
 	}
 
 	if (!isPopupWindow(currentActiveTab)) {
@@ -283,23 +330,45 @@ async function openPopupWindow(
 			// select the first item.  if there's no activeTab (such as when
 			// the shortcut is pressed and a devtools window is in the
 			// foreground), the popup will appear aligned to the screen.
-		return sendPopupMessage("showWindow", { focusSearch, activeTab });
+		logPopupTrace(trace, "sendPopupMessage.showWindow.posted", {
+			focusSearch,
+			note: "popup handles async; gap until popupWindow.show = popup loadTabs"
+		});
+		sendPopupMessage("showWindow", {
+			focusSearch,
+			activeTab,
+			...tracePropsForPopup(trace)
+		});
+		logPopupTrace(trace, "openPopupWindow.done (showWindow message dispatched)");
+		return;
 	}
 
 		// the popup is open and focused, so use the shortcut to move the
 		// selection DOWN
+	logPopupTrace(trace, "sendPopupMessage.modifySelected.start");
 	if (sendPopupMessage("modifySelected", { direction: 1 })) {
 			// an error was returned from sending the message, so close
 			// the popup
+		logPopupTrace(trace, "sendPopupMessage.modifySelected.failed → close");
 		return popupWindow.close();
 	}
+
+	logPopupTrace(trace, "sendPopupMessage.modifySelected.done");
 }
 
 
 async function navigateRecents(
 	direction,
-	limitToCurrentWindow)
+	limitToCurrentWindow,
+	trace = getActivePopupTrace())
 {
+	logPopupTrace(trace, "navigateRecents.start", {
+		direction,
+		limitToCurrentWindow,
+		navigateRecentsWithPopup,
+		popupVisible: popupWindow.isVisible,
+		popupPort: !!ports.popup
+	});
 		// track whether the user is navigating farther back in the stack
 	const label = toolbarIcon.isNormal ? "single" : "repeated";
 	const action = direction == -1 ? "previous" : "next";
@@ -330,7 +399,8 @@ async function navigateRecents(
 						// to detect that it's being opened to navigate recents
 						// and then change the selection instead of sending it
 						// the modifySelected message below
-					await openPopupWindow();
+					logPopupTrace(trace, "navigateRecents → openPopupWindow");
+					await openPopupWindow(false, trace);
 				} else {
 					sendPopupMessage("modifySelected", {
 						direction: -direction,
@@ -401,8 +471,10 @@ function toggleRecentTabs(
 function onCommandListener(
 	command)
 {
+	const trace = startPopupTrace(command, { context: "background" });
+
 	if (!startingUp) {
-		handleCommand(command);
+		handleCommand(command, trace);
 	} else {
 			// as below in the onConnect handler, the user is interacting
 			// with the extension before the last onActivated event happened,
@@ -410,9 +482,13 @@ function onCommandListener(
 			// handler didn't call updateAll(), we need to do that before
 			// handling the command.  otherwise, the stored tab IDs are likely
 			// to be out of sync with the reopened tabs and navigation will fail.
+		logPopupTrace(trace, "startingUp → recentTabs.updateAll.before");
 		startingUp = false;
 		recentTabs.updateAll()
-			.then(() => handleCommand(command));
+			.then(() => {
+				logPopupTrace(trace, "startingUp → recentTabs.updateAll.done");
+				handleCommand(command, trace);
+			});
 	}
 }
 
@@ -509,6 +585,9 @@ chrome.runtime.onConnect.addListener(port => {
 
 	const connectTime = Date.now();
 	let closedByEsc = false;
+	const trace = getActivePopupTrace();
+
+	logPopupTrace(trace, "runtime.onConnect", { port: port.name });
 
 		// in newer versions of Chrome, reopened tabs don't trigger an
 		// onActivated event, so the handler set in onStartup won't fire

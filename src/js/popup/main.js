@@ -1,4 +1,9 @@
 import "@/lib/error-handler";
+import {
+	logPopupPainted,
+	logPopupTrace,
+	traceFromProps
+} from "@/lib/popup-trace";
 import React from "react";
 import { createRoot } from "react-dom/client";
 import trackers from "@/background/page-trackers";
@@ -11,7 +16,26 @@ const platform = /Mac/i.test(navigator.platform) ? "mac" : "win";
 const now = performance.now();
 const tracker = trackers.popup;
 const params = new URLSearchParams(location.search);
-const props = { ...JSON.parse(params.get("props")) };
+const propsJSON = params.get("props");
+const isPopup = params.has("props");
+let parsedProps = {};
+
+if (propsJSON) {
+	try {
+		parsedProps = JSON.parse(propsJSON);
+	} catch {}
+}
+
+const popupTrace = traceFromProps(parsedProps)
+	|| (globalThis.gPopupTrace && {
+		id: globalThis.gPopupTrace.id,
+		t0: globalThis.gPopupTrace.t0,
+		commandId: parsedProps.traceCommand
+	});
+
+logPopupTrace(popupTrace, "popup.main.bundleLoaded", {
+	sinceInitMs: Math.round(now - gInitTime)
+});
 
 if (gClose) {
 		// the user hit esc before we started loading, so just close the
@@ -23,6 +47,7 @@ if (gClose) {
 }
 
 DEBUG && console.log("=== popup startup time", now - gInitTime, now);
+logPopupTrace(popupTrace, "popup.main.beforeRender");
 
 if (tracker) {
 		// send a pageview event after a delay, in case the user is toggling
@@ -43,17 +68,23 @@ gShortcutCache = null;
 
 function renderApp()
 {
+	logPopupTrace(popupTrace, "popup.main.renderApp.start");
 	const root = createRoot(document.getElementById("root"));
 
 	root.render(React.createElement(App, {
+		popupTrace,
 		initialQuery,
 		initialShortcuts,
 		platform,
 		tracker,
-		isPopup: params.has("props"),
+		isPopup,
 		port: gPort,
-		...props,
+			// toolbar menu: anchor next to the extension icon (default_popup).
+			// use the same search UI as the detached focus-search popup window.
+		...(isPopup ? parsedProps : { focusSearch: true }),
 	}));
+	logPopupTrace(popupTrace, "popup.main.renderApp.called");
+	logPopupPainted(popupTrace, "popup.main.afterFirstPaint");
 }
 
 

@@ -23,6 +23,12 @@ import settings from "@/background/settings";
 import { debounce } from "@/background/debounce";
 import { IsFirefox, IsMac } from "@/background/constants";
 import * as k from "@/background/constants";
+import {
+	logPopupPainted,
+	logPopupTrace,
+	logPopupTraceSpan,
+	traceFromProps
+} from "@/lib/popup-trace";
 import _ from "lodash";
 
 
@@ -182,6 +188,9 @@ export default class App extends React.Component {
 	{
 		super(props, context);
 
+		this.popupTrace = props.popupTrace || traceFromProps(props);
+		logPopupTrace(this.popupTrace, "popup.app.constructor");
+
 		const query = props.initialQuery;
 
 		this.openedForSearch = props.focusSearch;
@@ -246,6 +255,7 @@ export default class App extends React.Component {
 
 	componentDidMount()
 	{
+		logPopupTrace(this.popupTrace, "popup.app.componentDidMount");
 		loadFavTabsConfig().then(favTabs => {
 			this.favTabsBaseConfig = favTabs;
 
@@ -259,8 +269,12 @@ export default class App extends React.Component {
 			}
 		});
 
+		logPopupTrace(this.popupTrace, "popup.app.loadTabs.start");
 		this.loadTabs()
 			.then(tabs => {
+				logPopupTrace(this.popupTrace, "popup.app.loadTabs.done", {
+					tabCount: tabs.length
+				});
 					// by the time we get here, the settings promise will
 					// already have resolved and updated this.settings, so
 					// this will look for the correct MRU key
@@ -329,6 +343,8 @@ export default class App extends React.Component {
 		});
 
 		this.visible = true;
+		logPopupTrace(this.popupTrace, "popup.app.visible=true");
+		logPopupPainted(this.popupTrace, "popup.app.afterVisiblePaint");
 		this.port = this.props.port;
 		this.port.onMessage.addListener(this.onMessage);
 
@@ -425,16 +441,37 @@ export default class App extends React.Component {
 		const promiseName = itemName + "Promise";
 
 		if (!this[promiseName] || reload) {
+			logPopupTrace(this.popupTrace, `popup.app.loadPromisedItems.${itemName}.start`, {
+				reload
+			});
 				// store the promise so we only load the items once
 			this[promiseName] = loader().then(items => {
+				const scoreStart = performance.now();
+
+				logPopupTrace(this.popupTrace, `popup.app.scoreItems.${itemName}.start`, {
+					itemCount: items.length
+				});
 					// score the items so the expected keys are added
 					// to each one, and then update the results list with
 					// matches on the current query
 				this[itemName] = scoreItems(items, []);
 				this.setQuery(this.state.query);
+				logPopupTraceSpan(this.popupTrace,
+					`popup.app.scoreItems.${itemName}.done`,
+					scoreStart,
+					{ itemCount: items.length }
+				);
+				logPopupTrace(this.popupTrace,
+					`popup.app.loadPromisedItems.${itemName}.done`,
+					{ itemCount: items.length }
+				);
 
 				return items;
 			});
+		} else {
+			logPopupTrace(this.popupTrace,
+				`popup.app.loadPromisedItems.${itemName}.cached`
+			);
 		}
 
 		return this[promiseName];
@@ -444,10 +481,20 @@ export default class App extends React.Component {
 	loadTabs()
 	{
 		const loader = async () => {
+			const loaderStart = performance.now();
+
+			logPopupTrace(this.popupTrace, "popup.app.loadTabs.loader.start");
 			const settings = await this.settingsPromise;
+
+			logPopupTrace(this.popupTrace, "popup.app.loadTabs.settings.ready");
 				// even if we're navigating recents and pass null below, we
 				// still need the activeTab to get the currentWindowID
 			const activeTab = await this.getActiveTab();
+
+			logPopupTrace(this.popupTrace, "popup.app.loadTabs.getActiveTab.done", {
+				tabId: activeTab?.id
+			});
+
 			const tabs = await initTabs(
 					// don't include recently closed tabs when navigating
 					// recents, since you can't navigate to them
@@ -460,6 +507,11 @@ export default class App extends React.Component {
 				settings[k.MarkTabsInOtherWindows.Key],
 				settings[k.UsePinyin.Key]
 			);
+			logPopupTrace(this.popupTrace, "popup.app.initTabs.await.done", {
+				tabCount: tabs.length
+			});
+
+			const recentsStart = performance.now();
 
 			this.lastExcludedActiveTab = null;
 
@@ -495,6 +547,11 @@ export default class App extends React.Component {
 					: NoRecentTabsMessage;
 			}
 
+			logPopupTraceSpan(this.popupTrace, "popup.app.loadTabs.recentsFilter.done",
+				recentsStart,
+				{ recentCount: this.recents.length }
+			);
+
 			const searchableTabs = this.settings[k.CurrentWindowLimitSearch.Key] &&
 					currentWindowID != null
 					// limit the tabs list to those in the current
@@ -511,6 +568,9 @@ export default class App extends React.Component {
 			if (IsFirefox) {
 				this.tabGroups = [];
 			} else {
+				const tabGroupsStart = performance.now();
+
+				logPopupTrace(this.popupTrace, "popup.app.tabGroups.start");
 				const tabIndexByGroupID = new Map();
 
 				searchableTabs.forEach(tab => {
@@ -534,6 +594,11 @@ export default class App extends React.Component {
 					this.tabGroups = [];
 				}
 
+				logPopupTraceSpan(this.popupTrace, "popup.app.tabGroups.done",
+					tabGroupsStart,
+					{ groupCount: this.tabGroups.length }
+				);
+
 				if (searchableTabs.some(tabIsUngrouped)) {
 					this.tabGroups.push({
 						id: NoTabGroupChipId,
@@ -548,6 +613,11 @@ export default class App extends React.Component {
 				// searchableTabs is either all tabs or only those in the
 				// current window; loadPromisedItems() will score them next.
 			this.currentBrowserWindowId = currentWindowID;
+
+			logPopupTraceSpan(this.popupTrace, "popup.app.loadTabs.loader.done",
+				loaderStart,
+				{ searchableTabCount: searchableTabs.length }
+			);
 
 			return searchableTabs;
 		};
@@ -906,9 +976,18 @@ export default class App extends React.Component {
 						return this.filterTabsByGroup(selectedGroup.id);
 					}
 
-						// this array is pointing at the same objects that
-						// are in this.tabs, so their hitMasks will have
-						// been cleared when we get here
+						// this array usually points at the same objects as
+						// this.tabs, but recents can be refreshed before
+						// loadPromisedItems() rescored this.tabs (e.g.
+						// showWindow() + updateSettings() while loadTabs()
+						// is in flight).  Without scores + hitMasks,
+						// ResultsListItem crashes (e.g. _.toPairs in dev tooltips).
+					scoreItems(
+						this.recents,
+						tokens,
+						this.settings[k.UsePinyin.Key]);
+					this.recents.sort(sortRecents);
+
 					return this.recents;
 				}
 
@@ -1368,8 +1447,20 @@ export default class App extends React.Component {
 
 	async showWindow({
 		focusSearch,
-		activeTab})
+		activeTab,
+		traceId,
+		traceT0,
+		traceCommand})
 	{
+		if (traceId && !this.popupTrace) {
+			this.popupTrace = traceFromProps({
+				traceId,
+				traceT0,
+				traceCommand
+			});
+		}
+
+		logPopupTrace(this.popupTrace, "popup.app.showWindow.start", { focusSearch });
 			// set visible before calling loadTabs(), since that will call
 			// getActiveTab(), which checks visible
 		this.visible = true;
@@ -1378,6 +1469,7 @@ export default class App extends React.Component {
 			// set our flag to the latest value so that the correct item is
 			// selected after tabs are loaded
 		this.openedForSearch = focusSearch;
+		const setStateStart = performance.now();
 		this.setState({
 			keyboardNavZone: KeyboardZoneSearch,
 			filterbarGroupIndex: -1,
@@ -1390,6 +1482,9 @@ export default class App extends React.Component {
 				null),
 			...(focusSearch ? { selected: -1 } : {})
 		});
+		logPopupTraceSpan(this.popupTrace, "popup.app.showWindow.setState.done",
+			setStateStart
+		);
 
 			// regardless of whether the first item is selected or not, set
 			// the focus to the searchbox, in case the last time the window
@@ -1400,6 +1495,8 @@ export default class App extends React.Component {
 		} else if (this.props.isPopup) {
 			this.appContainer?.focus();
 		}
+
+		logPopupTrace(this.popupTrace, "popup.app.showWindow.focused");
 
 			// set these so that when the modifier key is released (it had
 			// to have been pressed for showWindow() to be called), it
@@ -1414,17 +1511,33 @@ export default class App extends React.Component {
 
 			// get the latest settings, in case they've changed, so that
 			// they'll be available in loadTabs()
+		logPopupTrace(this.popupTrace, "popup.app.showWindow.updateSettings.start");
 		this.settingsPromise = await this.updateSettings();
+		logPopupTrace(this.popupTrace, "popup.app.showWindow.updateSettings.done");
 
 			// the tab list should already be correct in most cases, but
-			// load them again just to make sure
+			// load them again just to make sure.  the popup window stays
+			// hidden until this finishes — that is the gap before [bg] show.
+		logPopupTrace(this.popupTrace,
+			"popup.app.showWindow.BLOCKED_ON_loadTabs.start",
+			{ note: "background show IPC runs only after this completes" }
+		);
 		return this.loadTabs()
 			.then(() => {
+				logPopupTrace(this.popupTrace,
+					"popup.app.showWindow.BLOCKED_ON_loadTabs.done"
+				);
+
 				if (this.props.isPopup && !this.showSearchInput()) {
 					this.appContainer?.focus();
 				}
 
+				logPopupTrace(this.popupTrace, "popup.app.showPopupWindow.ipc.start");
 				return this.showPopupWindow(activeTab);
+			})
+			.then(() => {
+				logPopupTrace(this.popupTrace, "popup.app.showWindow.done");
+				logPopupPainted(this.popupTrace, "popup.app.showWindow.afterPaint");
 			});
 	}
 
@@ -1522,7 +1635,10 @@ export default class App extends React.Component {
 	showPopupWindow(
 		activeTab)
 	{
-		return popupWindow.show(activeTab, activeTab ? "center-center" : "right-center");
+		return popupWindow.show(activeTab, activeTab ? "center-center" : "right-center")
+			.then(() => logPopupTrace(this.popupTrace,
+				"popup.app.showPopupWindow.ipc.done (bg will run chrome.windows.update)"
+			));
 	}
 
 
@@ -2068,6 +2184,7 @@ export default class App extends React.Component {
 				break;
 
 			case "showWindow":
+				logPopupTrace(this.popupTrace, "popup.app.onMessage.showWindow");
 				await this.showWindow(payload);
 				break;
 

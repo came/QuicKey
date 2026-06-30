@@ -1,5 +1,10 @@
 import decode from "@/lib/decode";
 import {addPinyin} from "./add-pinyin";
+import {
+	getActivePopupTrace,
+	logPopupTrace,
+	logPopupTraceSpan
+} from "@/lib/popup-trace";
 import _ from "lodash";
 
 
@@ -50,13 +55,13 @@ export default async function initTabs(
 	{
 			// don't include closed tabs, because there's no sense in which
 			// they have a left to right order
-		if (typeof tab.sessionId == "undefined") {
+		if (typeof tab.sessionId === "undefined") {
 			const {title, displayURL} = tab;
 				// the domain has already been stripped out of displayURL and
 				// if the URL doesn't contain "/", [0] will be the whole URL
 			const domainAndTitle = displayURL.split("/")[0] + title;
-			const tabsWithSameTitle = (tabsByTitle[domainAndTitle] =
-				tabsByTitle[domainAndTitle] || []);
+			tabsByTitle[domainAndTitle] = tabsByTitle[domainAndTitle] || [];
+			const tabsWithSameTitle = tabsByTitle[domainAndTitle];
 			const {length} = tabsWithSameTitle;
 
 			if (length) {
@@ -76,6 +81,14 @@ export default async function initTabs(
 
 	return tabsPromise
 		.then(tabs => {
+			const trace = getActivePopupTrace();
+			const processStart = performance.now();
+
+			logPopupTrace(trace, "initTabs.processTabs.start", {
+				tabCount: tabs.length,
+				usePinyin
+			});
+
 			const currentWindowID = activeTab && activeTab.windowId;
 			const markTabs = markTabsInOtherWindows && Number.isInteger(currentWindowID);
 
@@ -93,7 +106,7 @@ export default async function initTabs(
 					// URL as the title, with spaces instead of %20.  in
 					// these cases, pull the title from the ttl param that
 					// TGS puts in the URL.
-				if (tab.unsuspendURL && (tab.title == "Suspended Tab" ||
+				if (tab.unsuspendURL && (tab.title === "Suspended Tab" ||
 						BadTGSTitlePattern.test(tab.title))) {
 					const match = tab.url.match(TitlePattern);
 
@@ -120,6 +133,11 @@ export default async function initTabs(
 
 				// make sure this index of tabs gets GC'd
 			tabsByTitle = null;
+
+			logPopupTraceSpan(trace, "initTabs.processTabs.done", processStart, {
+				tabCount: tabs.length,
+				usePinyin
+			});
 
 			return tabs;
 		});

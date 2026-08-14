@@ -22,6 +22,37 @@ function extensionFaviconUrlForPage(
 }
 
 
+/** Same rules as addURLs() for popup-safe favicon URL, without mutating `tab`. */
+export function faviconDisplayURLForTab(
+	tab)
+{
+	if (!tab?.url) {
+		return DefaultFaviconPath;
+	}
+
+	if (IsFirefox && !tab.favIconUrl) {
+		return DefaultFaviconPath;
+	}
+
+	const { favIconUrl } = tab;
+
+	if (favIconUrl &&
+			favIconUrl.indexOf(TGSIconPath) !== 0 &&
+			favIconUrl.startsWith("data:")) {
+		return favIconUrl;
+	}
+
+	const pageUrl = tab.unsuspendURL || tab.url;
+	const url = extensionFaviconUrlForPage(pageUrl);
+
+	if (FirefoxToolPattern.test(url)) {
+		return DefaultFaviconPath;
+	}
+
+	return url;
+}
+
+
 export default function addURLs(
 	item,
 	unsuspend)

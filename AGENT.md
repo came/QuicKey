@@ -74,6 +74,7 @@ webpack.config.js          # Single config; switches on `--env production` / `--
 
 ## Phase 6 — Conventions when changing code
 
+- **Version**: Bump the patch version in **`src/manifest.json`** whenever extension source changes (e.g. `2.0.3` → `2.0.4`) so unpacked reloads are easy to identify.
 - Match existing style: imports from `@/…`, minimal comments unless clarifying platform quirks.
 - **Do not widen permissions** or change `manifest.json` fields without intentional review — store policy and user trust implications.
 - **Chrome-only APIs**: `chrome.*` throughout; MV3 lifecycle (lazy service worker suspension) affects long-lived assumptions — prefer event-driven persistence via `chrome.storage`.

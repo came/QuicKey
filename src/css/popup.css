@@ -21,7 +21,7 @@
 		opacity: 1 !important;
 	}
 
-	.search-box, .command-placeholder, .filterbar {
+	.search-box, .command-placeholder, .filterbar, .favbar {
 		--border-color: #555;
 	}
 
@@ -336,6 +336,84 @@ img {
 
 .tab-group-chip.selected {
 	box-shadow: 0 0 0 2px var(--background, #fff), 0 0 0 3px var(--color, #000);
+}
+
+
+/* ===========================================================================
+	Favorite tabs bar
+   =========================================================================== */
+
+.favbar {
+	display: flex;
+	flex-wrap: nowrap;
+	justify-content: flex-start;
+	align-items: center;
+	gap: 6px;
+	box-sizing: border-box;
+	width: calc(100% - 10px);
+	margin: 4px 5px 2px 5px;
+	padding: 4px 34px 6px 6px;
+	min-height: 44px;
+	list-style: none;
+	border-radius: 4px;
+}
+
+.favbar-item {
+	list-style: none;
+	flex: 0 0 auto;
+	display: flex;
+	align-items: center;
+	justify-content: flex-start;
+}
+
+.favbar-chip {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	box-sizing: border-box;
+	width: 36px;
+	height: 36px;
+	flex: 0 0 auto;
+	padding: 0;
+	border-radius: 6px;
+	border: none;
+	cursor: pointer;
+	background: var(--background, #ebebeb);
+	box-shadow: inset 0 0 0 1px var(--border-color, #ddd);
+	color: var(--color, #000);
+}
+
+.favbar-chip:hover {
+	filter: brightness(0.97);
+}
+
+.favbar-chip:active {
+	filter: brightness(0.92);
+}
+
+.favbar-chip.selected {
+	box-shadow: 0 0 0 2px var(--background, #fff), 0 0 0 3px var(--color, #000);
+}
+
+.favbar-favicon {
+	display: block;
+	width: 28px;
+	height: 28px;
+	flex-shrink: 0;
+	background-size: 26px 26px;
+	background-repeat: no-repeat;
+	background-position: center;
+	border-radius: 3px;
+}
+
+@media (prefers-color-scheme: dark) {
+	.favbar-chip {
+		background: var(--background, #444547);
+	}
+
+	.favbar-chip.selected {
+		box-shadow: 0 0 0 2px var(--background, #202124), 0 0 0 3px var(--color, #fff);
+	}
 }
 
 

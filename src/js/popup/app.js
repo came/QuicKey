@@ -5,12 +5,14 @@ import ResultsListItem from "./results-list-item";
 import MessageItem from "./message-item";
 import OptionsButton from "./options-button";
 import FilterBar from "./filter-bar";
+import FavBar from "./fav-bar";
+import { loadFavTabsConfig } from "./load-fav-tabs";
 import { connectPopupWindow } from "./popup-window";
 import scoreItems from "./score/score-items";
 import initTabs from "./data/init-tabs";
 import getBookmarks from "./data/get-bookmarks";
 import getHistory from "./data/get-history";
-import addURLs from "./data/add-urls";
+import addURLs, { faviconDisplayURLForTab } from "./data/add-urls";
 import { loadPinyin } from "./data/add-pinyin";
 import shortcuts from "./shortcuts/popup-shortcuts";
 import handleRef from "@/lib/handle-ref";
@@ -19,8 +21,14 @@ import recentTabs from "@/background/recent-tabs";
 import storage from "@/background/quickey-storage";
 import settings from "@/background/settings";
 import { debounce } from "@/background/debounce";
-import { IsFirefox } from "@/background/constants";
+import { IsFirefox, IsMac } from "@/background/constants";
 import * as k from "@/background/constants";
+import {
+	logPopupPainted,
+	logPopupTrace,
+	logPopupTraceSpan,
+	traceFromProps
+} from "@/lib/popup-trace";
 import _ from "lodash";
 
 
@@ -35,6 +43,7 @@ const CommandQueryPattern = /^\/[bh]?$/i;
 const KeyboardZoneSearch = "search";
 const KeyboardZoneFilterbar = "filterbar";
 const KeyboardZoneList = "list";
+const FavBarModKey = IsMac ? "Meta" : "Control";
 const NoTabGroupChipId = -2;
 const NoTabGroupTitle = "No Tabgroup";
 const NoRecentTabsMessage = [{
@@ -87,6 +96,35 @@ function sortRecents(
 }
 
 
+function pickMatchingTabForFavicon(
+	matchingTabs,
+	currentWindowId)
+{
+	if (!matchingTabs.length) {
+		return null;
+	}
+
+	const inCurrentWindow = Number.isInteger(currentWindowId)
+		? matchingTabs.filter(t => t.windowId === currentWindowId)
+		: [];
+
+	const pool = inCurrentWindow.length ? inCurrentWindow : matchingTabs;
+
+	const active = pool.find(t => t.active);
+
+	if (active) {
+		return active;
+	}
+
+	return [...pool].sort((a, b) => {
+		const ta = a.lastAccessed ?? a.lastVisit ?? 0;
+		const tb = b.lastAccessed ?? b.lastVisit ?? 0;
+
+		return tb - ta;
+	})[0];
+}
+
+
 function sortHistoryItems(
 	a,
 	b)
@@ -127,6 +165,7 @@ export default class App extends React.Component {
 	navigatingRecents = false;
 	gotModifierUp = false;
 	gotMRUKey = false;
+	gotFavBarModKey = false;
 	mruModifier = "Alt";
 	resultsList = null;
 	searchBox = null;
@@ -138,11 +177,19 @@ export default class App extends React.Component {
 	popupH = 0;
 	nextFrameRequestID = 0;
 	port = null;
+		// initTabs() removes the active tab from this.tabs; keep a copy with
+		// addURLs() applied so favorite-tab regex matching still sees it.
+	lastExcludedActiveTab = null;
+	favTabsBaseConfig = null;
+	currentBrowserWindowId = null;
 
 
 	constructor(props, context)
 	{
 		super(props, context);
+
+		this.popupTrace = props.popupTrace || traceFromProps(props);
+		logPopupTrace(this.popupTrace, "popup.app.constructor");
 
 		const query = props.initialQuery;
 
@@ -188,6 +235,9 @@ export default class App extends React.Component {
 			searchBoxText: query,
 			matchingItems: [],
 			tabGroups: [],
+			favTabs: [],
+			favTabFilter: null,
+			favBarSelectedIndex: -1,
 			keyboardNavZone: KeyboardZoneSearch,
 			filterbarGroupIndex: -1,
 			enteredListFromFilterbar: false,
@@ -205,8 +255,26 @@ export default class App extends React.Component {
 
 	componentDidMount()
 	{
+		logPopupTrace(this.popupTrace, "popup.app.componentDidMount");
+		loadFavTabsConfig().then(favTabs => {
+			this.favTabsBaseConfig = favTabs;
+
+			if (favTabs.length) {
+				this.setState(({favBarSelectedIndex}) => ({
+					favTabs: this.applyFavTabDynamicFaviconsFromBase(favTabs),
+					favBarSelectedIndex: favBarSelectedIndex >= favTabs.length
+						? -1
+						: favBarSelectedIndex
+				}));
+			}
+		});
+
+		logPopupTrace(this.popupTrace, "popup.app.loadTabs.start");
 		this.loadTabs()
 			.then(tabs => {
+				logPopupTrace(this.popupTrace, "popup.app.loadTabs.done", {
+					tabCount: tabs.length
+				});
 					// by the time we get here, the settings promise will
 					// already have resolved and updated this.settings, so
 					// this will look for the correct MRU key
@@ -275,6 +343,8 @@ export default class App extends React.Component {
 		});
 
 		this.visible = true;
+		logPopupTrace(this.popupTrace, "popup.app.visible=true");
+		logPopupPainted(this.popupTrace, "popup.app.afterVisiblePaint");
 		this.port = this.props.port;
 		this.port.onMessage.addListener(this.onMessage);
 
@@ -371,16 +441,37 @@ export default class App extends React.Component {
 		const promiseName = itemName + "Promise";
 
 		if (!this[promiseName] || reload) {
+			logPopupTrace(this.popupTrace, `popup.app.loadPromisedItems.${itemName}.start`, {
+				reload
+			});
 				// store the promise so we only load the items once
 			this[promiseName] = loader().then(items => {
+				const scoreStart = performance.now();
+
+				logPopupTrace(this.popupTrace, `popup.app.scoreItems.${itemName}.start`, {
+					itemCount: items.length
+				});
 					// score the items so the expected keys are added
 					// to each one, and then update the results list with
 					// matches on the current query
 				this[itemName] = scoreItems(items, []);
 				this.setQuery(this.state.query);
+				logPopupTraceSpan(this.popupTrace,
+					`popup.app.scoreItems.${itemName}.done`,
+					scoreStart,
+					{ itemCount: items.length }
+				);
+				logPopupTrace(this.popupTrace,
+					`popup.app.loadPromisedItems.${itemName}.done`,
+					{ itemCount: items.length }
+				);
 
 				return items;
 			});
+		} else {
+			logPopupTrace(this.popupTrace,
+				`popup.app.loadPromisedItems.${itemName}.cached`
+			);
 		}
 
 		return this[promiseName];
@@ -390,10 +481,20 @@ export default class App extends React.Component {
 	loadTabs()
 	{
 		const loader = async () => {
+			const loaderStart = performance.now();
+
+			logPopupTrace(this.popupTrace, "popup.app.loadTabs.loader.start");
 			const settings = await this.settingsPromise;
+
+			logPopupTrace(this.popupTrace, "popup.app.loadTabs.settings.ready");
 				// even if we're navigating recents and pass null below, we
 				// still need the activeTab to get the currentWindowID
 			const activeTab = await this.getActiveTab();
+
+			logPopupTrace(this.popupTrace, "popup.app.loadTabs.getActiveTab.done", {
+				tabId: activeTab?.id
+			});
+
 			const tabs = await initTabs(
 					// don't include recently closed tabs when navigating
 					// recents, since you can't navigate to them
@@ -406,12 +507,30 @@ export default class App extends React.Component {
 				settings[k.MarkTabsInOtherWindows.Key],
 				settings[k.UsePinyin.Key]
 			);
-			const currentWindowID = activeTab && activeTab.windowId;
+			logPopupTrace(this.popupTrace, "popup.app.initTabs.await.done", {
+				tabCount: tabs.length
+			});
+
+			const recentsStart = performance.now();
+
+			this.lastExcludedActiveTab = null;
+
+			if (!this.navigatingRecents && activeTab && activeTab.id != null && activeTab.url) {
+				const activeCopy = Object.assign({}, activeTab);
+
+				addURLs(activeCopy);
+				this.lastExcludedActiveTab = activeCopy;
+			}
+
+			const currentWindowID = Number.isInteger(activeTab?.windowId)
+				? activeTab.windowId
+				: null;
 				// this promise chain starts with settingsPromise, so by
 				// the time we're, that's already resolved and has set
 				// this.settings.  an ugly side effect, but easier than
 				// passing the settings along down the chain.
-			const recentsFilter = this.settings[k.CurrentWindowLimitRecents.Key]
+			const recentsFilter = this.settings[k.CurrentWindowLimitRecents.Key] &&
+					currentWindowID != null
 				? ({lastVisit, windowId}) => lastVisit && windowId === currentWindowID
 				: ({lastVisit, windowId}) => lastVisit;
 
@@ -428,7 +547,13 @@ export default class App extends React.Component {
 					: NoRecentTabsMessage;
 			}
 
-			const searchableTabs = this.settings[k.CurrentWindowLimitSearch.Key]
+			logPopupTraceSpan(this.popupTrace, "popup.app.loadTabs.recentsFilter.done",
+				recentsStart,
+				{ recentCount: this.recents.length }
+			);
+
+			const searchableTabs = this.settings[k.CurrentWindowLimitSearch.Key] &&
+					currentWindowID != null
 					// limit the tabs list to those in the current
 					// window.  since the limit search option is linked
 					// to limit recents, we know the recents are a subset
@@ -443,6 +568,9 @@ export default class App extends React.Component {
 			if (IsFirefox) {
 				this.tabGroups = [];
 			} else {
+				const tabGroupsStart = performance.now();
+
+				logPopupTrace(this.popupTrace, "popup.app.tabGroups.start");
 				const tabIndexByGroupID = new Map();
 
 				searchableTabs.forEach(tab => {
@@ -466,6 +594,11 @@ export default class App extends React.Component {
 					this.tabGroups = [];
 				}
 
+				logPopupTraceSpan(this.popupTrace, "popup.app.tabGroups.done",
+					tabGroupsStart,
+					{ groupCount: this.tabGroups.length }
+				);
+
 				if (searchableTabs.some(tabIsUngrouped)) {
 					this.tabGroups.push({
 						id: NoTabGroupChipId,
@@ -477,23 +610,24 @@ export default class App extends React.Component {
 				}
 			}
 
-			if (this.settings[k.CurrentWindowLimitSearch.Key]) {
-					// limit the tabs list to those in the current
-					// window.  since the limit search option is linked
-					// to limit recents, we know the recents are a subset
-					// of the filtered searchable list, so when
-					// loadPromisedItems() calls scoreItems() after this
-					// promise chain is done, the recent tabs are
-					// guaranteed to receive all the scoring keys, like
-					// score, scores, etc.
-				return searchableTabs;
-			} else {
-				return searchableTabs;
-			}
+				// searchableTabs is either all tabs or only those in the
+				// current window; loadPromisedItems() will score them next.
+			this.currentBrowserWindowId = currentWindowID;
+
+			logPopupTraceSpan(this.popupTrace, "popup.app.loadTabs.loader.done",
+				loaderStart,
+				{ searchableTabCount: searchableTabs.length }
+			);
+
+			return searchableTabs;
 		};
 
 			// pass true to always force a reload
-		return this.loadPromisedItems(loader, "tabs", true);
+		const tabsPromise = this.loadPromisedItems(loader, "tabs", true);
+
+		tabsPromise.then(() => this.refreshFavTabFaviconsInState());
+
+		return tabsPromise;
 	};
 
 
@@ -565,6 +699,93 @@ export default class App extends React.Component {
 	}
 
 
+	matchingOpenTabsForFavRegex(
+		re)
+	{
+		const fromTabs = this.tabs.filter(tab =>
+			tab.url &&
+			typeof tab.sessionId === "undefined" &&
+			re.test(tab.unsuspendURL || tab.url)
+		);
+		const excluded = this.lastExcludedActiveTab;
+
+		if (
+			excluded &&
+			excluded.url &&
+			typeof excluded.sessionId === "undefined" &&
+			re.test(excluded.unsuspendURL || excluded.url) &&
+			!fromTabs.some(t => t.id === excluded.id)
+		) {
+			return [...fromTabs, excluded].sort(sortRecents);
+		}
+
+		return fromTabs.sort(sortRecents);
+	}
+
+
+	async matchingOpenTabsForFavRegexWithLiveActive(
+		re)
+	{
+		let list = this.matchingOpenTabsForFavRegex(re);
+		const activeRaw = await this.getActiveTab();
+
+		if (!activeRaw?.url) {
+			return list;
+		}
+
+		const t = Object.assign({}, activeRaw);
+
+		addURLs(t);
+
+		if (
+			typeof t.sessionId === "undefined" &&
+			re.test(t.unsuspendURL || t.url) &&
+			!list.some(m => m.id === t.id)
+		) {
+			list = [...list, t].sort(sortRecents);
+		}
+
+		return list;
+	}
+
+
+	applyFavTabDynamicFaviconsFromBase(
+		baseList)
+	{
+		if (!baseList?.length) {
+			return [];
+		}
+
+		const windowId = this.currentBrowserWindowId;
+
+		return baseList.map(fav => {
+			if (fav.explicitFavicon) {
+				return {...fav};
+			}
+
+			const matches = this.matchingOpenTabsForFavRegex(fav.urlRegex);
+			const pick = pickMatchingTabForFavicon(matches, windowId);
+			const faviconURL = pick
+				? faviconDisplayURLForTab(pick)
+				: fav.fallbackFaviconURL;
+
+			return {...fav, faviconURL};
+		});
+	}
+
+
+	refreshFavTabFaviconsInState()
+	{
+		if (!this.favTabsBaseConfig?.length) {
+			return;
+		}
+
+		this.setState({
+			favTabs: this.applyFavTabDynamicFaviconsFromBase(this.favTabsBaseConfig)
+		});
+	}
+
+
 	setQuery(
 		query)
 	{
@@ -580,12 +801,25 @@ export default class App extends React.Component {
 				(tabGroups.length === 0 && this.state.keyboardNavZone === KeyboardZoneFilterbar))
 			? KeyboardZoneSearch
 			: this.state.keyboardNavZone;
-		const matchingItems = this.getMatchingItems(query, filterbarGroupIndex);
+		const nextFavTabFilter = query.trim().length > 0 ? null : this.state.favTabFilter;
+		const favBarVisible = this.openedForSearch &&
+			this.mode === "tabs" &&
+			!query.trim() &&
+			this.state.favTabs.length > 0;
+		let favBarSelectedIndex = favBarVisible ? this.state.favBarSelectedIndex : -1;
+
+		if (favBarVisible && favBarSelectedIndex >= this.state.favTabs.length) {
+			favBarSelectedIndex = this.state.favTabs.length - 1;
+		}
+
+		const matchingItems = this.getMatchingItems(query, filterbarGroupIndex, nextFavTabFilter);
 		const selected = keyboardNavZone === KeyboardZoneFilterbar
 			? -1
-			: (query.trim() || (this.props.isPopup && (!this.openedForSearch || this.navigatingRecents)))
+			: (nextFavTabFilter
 				? 0
-				: -1;
+				: (query.trim() || (this.props.isPopup && (!this.openedForSearch || this.navigatingRecents)))
+					? 0
+					: -1);
 
 		this.setState({
 			query,
@@ -594,6 +828,8 @@ export default class App extends React.Component {
 			selected,
 			filterbarGroupIndex,
 			keyboardNavZone,
+			favTabFilter: nextFavTabFilter,
+			favBarSelectedIndex,
 			enteredListFromFilterbar: resetFilterbar
 				? false
 				: this.state.enteredListFromFilterbar
@@ -604,6 +840,34 @@ export default class App extends React.Component {
 	async clearQuery()
 	{
 		let {searchBoxText} = this.state;
+
+			// ESC with empty search exits favorite-tab disambiguation first
+		if (
+			this.openedForSearch &&
+			this.mode == "tabs" &&
+			this.state.favTabFilter &&
+			!searchBoxText
+		) {
+			this.forceUpdate = true;
+			this.resultsList.scrollToRow(0);
+			const {query} = this.state;
+			const matchingItems = this.getMatchingItems(query, -1, null);
+			const selected = (this.openedForSearch && !query.trim())
+				? -1
+				: (matchingItems.length ? 0 : -1);
+
+			this.setState({
+				favTabFilter: null,
+				favBarSelectedIndex: -1,
+				keyboardNavZone: KeyboardZoneSearch,
+				enteredListFromFilterbar: false,
+				matchingItems,
+				selected
+			});
+			this.searchBox?.focus();
+
+			return;
+		}
 
 			// first ESC with an empty search clears a tab-group chip filter
 			// instead of closing (progressive reset, like clearing text first).
@@ -618,13 +882,15 @@ export default class App extends React.Component {
 			this.forceUpdate = true;
 			this.resultsList.scrollToRow(0);
 			const {query} = this.state;
-			const matchingItems = this.getMatchingItems(query, -1);
+			const matchingItems = this.getMatchingItems(query, -1, null);
 			const selected = (this.openedForSearch && !query.trim())
 				? -1
 				: (matchingItems.length ? 0 : -1);
 
 			this.setState({
 				filterbarGroupIndex: -1,
+				favTabFilter: null,
+				favBarSelectedIndex: -1,
 				keyboardNavZone: KeyboardZoneSearch,
 				enteredListFromFilterbar: false,
 				matchingItems,
@@ -671,7 +937,8 @@ export default class App extends React.Component {
 
 	getMatchingItems(
 		query,
-		filterbarGroupIndex = this.state.filterbarGroupIndex)
+		filterbarGroupIndex = this.state.filterbarGroupIndex,
+		favTabFilter = this.state.favTabFilter)
 	{
 			// trim any trailing space so that if the user typed one
 			// word and then hit space, we'll turn that into just one
@@ -686,6 +953,19 @@ export default class App extends React.Component {
 		if (!query) {
 			switch (this.mode) {
 				case "tabs": {
+					if (favTabFilter) {
+						const re = favTabFilter.regex;
+						const matched = this.matchingOpenTabsForFavRegex(re);
+
+							// merged tabs (excluded active / live active) never go through
+							// loadPromisedItems scoring; without scores + hitMasks,
+							// ResultsListItem crashes (e.g. _.toPairs in dev tooltips).
+						return scoreItems(
+							matched,
+							tokens,
+							this.settings[k.UsePinyin.Key]);
+					}
+
 					const selectedGroup = this.getSelectedTabGroup(filterbarGroupIndex);
 
 					if (!IsFirefox && selectedGroup) {
@@ -696,9 +976,18 @@ export default class App extends React.Component {
 						return this.filterTabsByGroup(selectedGroup.id);
 					}
 
-						// this array is pointing at the same objects that
-						// are in this.tabs, so their hitMasks will have
-						// been cleared when we get here
+						// this array usually points at the same objects as
+						// this.tabs, but recents can be refreshed before
+						// loadPromisedItems() rescored this.tabs (e.g.
+						// showWindow() + updateSettings() while loadTabs()
+						// is in flight).  Without scores + hitMasks,
+						// ResultsListItem crashes (e.g. _.toPairs in dev tooltips).
+					scoreItems(
+						this.recents,
+						tokens,
+						this.settings[k.UsePinyin.Key]);
+					this.recents.sort(sortRecents);
+
 					return this.recents;
 				}
 
@@ -1040,6 +1329,29 @@ export default class App extends React.Component {
 	};
 
 
+	async getFallbackBrowsingTab()
+	{
+			// when the service worker restarts, the background's activeTab can be
+			// unset while the popup is open.  lastFocusedWindow may be the QuicKey
+			// window.  avoid chrome.windows.* here — it requires the "windows"
+			// permission, which this extension does not declare.
+		try {
+			const tabs = await chrome.tabs.query({ active: true });
+			const candidates = tabs
+				.filter(t => {
+					const url = t.url || t.pendingUrl || t.documentUrl || "";
+
+					return t.id != null && url && !url.startsWith(k.PopupURL);
+				})
+				.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
+
+			return candidates[0] || null;
+		} catch {
+			return null;
+		}
+	}
+
+
 	getActiveTab(
 		blurred = false)
 	{
@@ -1048,12 +1360,26 @@ export default class App extends React.Component {
 				// returns the popup when the user manually focuses another
 				// window.  lastFocusedWindow returns the correct window.
 			return chrome.tabs.query({ active: true, lastFocusedWindow: true })
-				.then(([activeTab]) => activeTab);
-		} else {
-				// since we're in a popup, get the active tab from the
-				// background, which recorded it before opening this window
-			return this.sendMessage("getActiveTab");
+				.then(([activeTab]) => {
+					const tabUrl = activeTab?.url || activeTab?.documentUrl || "";
+
+					if (tabUrl.startsWith(k.PopupURL)) {
+						return this.sendMessage("getActiveTab")
+							.then(tab => (tab && Number.isInteger(tab.windowId))
+								? tab
+								: this.getFallbackBrowsingTab());
+					}
+
+					return activeTab;
+				});
 		}
+
+			// since we're in a popup, get the active tab from the
+			// background, which recorded it before opening this window
+		return this.sendMessage("getActiveTab")
+			.then(tab => (tab && Number.isInteger(tab.windowId))
+				? tab
+				: this.getFallbackBrowsingTab());
 	}
 
 
@@ -1121,8 +1447,20 @@ export default class App extends React.Component {
 
 	async showWindow({
 		focusSearch,
-		activeTab})
+		activeTab,
+		traceId,
+		traceT0,
+		traceCommand})
 	{
+		if (traceId && !this.popupTrace) {
+			this.popupTrace = traceFromProps({
+				traceId,
+				traceT0,
+				traceCommand
+			});
+		}
+
+		logPopupTrace(this.popupTrace, "popup.app.showWindow.start", { focusSearch });
 			// set visible before calling loadTabs(), since that will call
 			// getActiveTab(), which checks visible
 		this.visible = true;
@@ -1131,13 +1469,22 @@ export default class App extends React.Component {
 			// set our flag to the latest value so that the correct item is
 			// selected after tabs are loaded
 		this.openedForSearch = focusSearch;
+		const setStateStart = performance.now();
 		this.setState({
 			keyboardNavZone: KeyboardZoneSearch,
 			filterbarGroupIndex: -1,
 			enteredListFromFilterbar: false,
-			matchingItems: this.getMatchingItems(this.state.query, -1),
+			favTabFilter: null,
+			favBarSelectedIndex: -1,
+			matchingItems: this.getMatchingItems(
+				this.state.query,
+				-1,
+				null),
 			...(focusSearch ? { selected: -1 } : {})
 		});
+		logPopupTraceSpan(this.popupTrace, "popup.app.showWindow.setState.done",
+			setStateStart
+		);
 
 			// regardless of whether the first item is selected or not, set
 			// the focus to the searchbox, in case the last time the window
@@ -1149,6 +1496,8 @@ export default class App extends React.Component {
 			this.appContainer?.focus();
 		}
 
+		logPopupTrace(this.popupTrace, "popup.app.showWindow.focused");
+
 			// set these so that when the modifier key is released (it had
 			// to have been pressed for showWindow() to be called), it
 			// activates the selected item, but only if the popup isn't
@@ -1158,20 +1507,37 @@ export default class App extends React.Component {
 			// the list is selected.
 		this.gotModifierUp = false;
 		this.gotMRUKey = !focusSearch;
+		this.gotFavBarModKey = false;
 
 			// get the latest settings, in case they've changed, so that
 			// they'll be available in loadTabs()
+		logPopupTrace(this.popupTrace, "popup.app.showWindow.updateSettings.start");
 		this.settingsPromise = await this.updateSettings();
+		logPopupTrace(this.popupTrace, "popup.app.showWindow.updateSettings.done");
 
 			// the tab list should already be correct in most cases, but
-			// load them again just to make sure
+			// load them again just to make sure.  the popup window stays
+			// hidden until this finishes — that is the gap before [bg] show.
+		logPopupTrace(this.popupTrace,
+			"popup.app.showWindow.BLOCKED_ON_loadTabs.start",
+			{ note: "background show IPC runs only after this completes" }
+		);
 		return this.loadTabs()
 			.then(() => {
+				logPopupTrace(this.popupTrace,
+					"popup.app.showWindow.BLOCKED_ON_loadTabs.done"
+				);
+
 				if (this.props.isPopup && !this.showSearchInput()) {
 					this.appContainer?.focus();
 				}
 
+				logPopupTrace(this.popupTrace, "popup.app.showPopupWindow.ipc.start");
 				return this.showPopupWindow(activeTab);
+			})
+			.then(() => {
+				logPopupTrace(this.popupTrace, "popup.app.showWindow.done");
+				logPopupPainted(this.popupTrace, "popup.app.showWindow.afterPaint");
 			});
 	}
 
@@ -1188,6 +1554,12 @@ export default class App extends React.Component {
 		}
 
 		if (!this.props.isPopup) {
+			const ae = document.activeElement;
+
+			if (ae && ae !== document.body && this.appContainer?.contains(ae)) {
+				ae.blur();
+			}
+
 				// we seem to have to close the window in a timeout so that
 				// the hover state of the browser action button gets cleared
 			setTimeout(window.close, 0);
@@ -1212,10 +1584,26 @@ export default class App extends React.Component {
 			this.resultsList.scrollToRow(0);
 			this.visible = false;
 			this.navigatingRecents = false;
+
+			const {query} = this.state;
+			const matchingItems = this.getMatchingItems(query, -1, null);
+			const selected = (this.openedForSearch && !query.trim())
+				? -1
+				: (matchingItems.length ? 0 : -1);
+			const ae = document.activeElement;
+
+			if (ae && ae !== document.body && this.appContainer?.contains(ae)) {
+				ae.blur();
+			}
+
 			this.setState({
 				keyboardNavZone: KeyboardZoneSearch,
 				filterbarGroupIndex: -1,
-				enteredListFromFilterbar: false
+				enteredListFromFilterbar: false,
+				favTabFilter: null,
+				favBarSelectedIndex: -1,
+				matchingItems,
+				selected
 			});
 
 				// clear any bookmarks or history we might have loaded while
@@ -1247,7 +1635,10 @@ export default class App extends React.Component {
 	showPopupWindow(
 		activeTab)
 	{
-		return popupWindow.show(activeTab, activeTab ? "center-center" : "right-center");
+		return popupWindow.show(activeTab, activeTab ? "center-center" : "right-center")
+			.then(() => logPopupTrace(this.popupTrace,
+				"popup.app.showPopupWindow.ipc.done (bg will run chrome.windows.update)"
+			));
 	}
 
 
@@ -1295,7 +1686,6 @@ export default class App extends React.Component {
 		}
 	}
 
-
 	handleListRef = handleRef("resultsList", this);
 
 
@@ -1310,15 +1700,162 @@ export default class App extends React.Component {
 	}
 
 
+	showFavBar()
+	{
+		return this.openedForSearch &&
+			this.mode === "tabs" &&
+			!this.state.query.trim() &&
+			this.state.favTabs.length > 0;
+	}
+
+
+	favTabShortcutIndex(
+		event)
+	{
+		if (!this.showFavBar()) {
+			return -1;
+		}
+
+		const modDown = IsMac ? event.metaKey : event.ctrlKey;
+
+		if (!modDown || event.altKey || event.shiftKey) {
+			return -1;
+		}
+
+		if (!/^[1-9]$/.test(event.key)) {
+			return -1;
+		}
+
+		const idx = parseInt(event.key, 10) - 1;
+
+		return idx < this.state.favTabs.length ? idx : -1;
+	}
+
+
+	handleFavBarModArrow = (
+		event) =>
+	{
+		if (!this.showFavBar() || !this.state.favTabs.length) {
+			return false;
+		}
+
+		const modDown = IsMac ? event.metaKey : event.ctrlKey;
+
+		if (!modDown || event.altKey || event.shiftKey) {
+			return false;
+		}
+
+		const {key} = event;
+
+		if (key !== "ArrowLeft" && key !== "ArrowRight") {
+			return false;
+		}
+
+		event.preventDefault();
+
+		const n = this.state.favTabs.length;
+		let idx = this.state.favBarSelectedIndex;
+
+		if (idx < 0 || idx >= n) {
+			idx = key === "ArrowRight" ? 0 : n - 1;
+		} else {
+			idx = key === "ArrowRight"
+				? (idx + 1) % n
+				: (idx - 1 + n) % n;
+		}
+
+		this.setState({ favBarSelectedIndex: idx });
+
+		return true;
+	};
+
+
+	handleFavBarEnter = (
+		event) =>
+	{
+		if (
+			!this.showFavBar() ||
+			event.key !== "Enter" ||
+			event.altKey ||
+			event.ctrlKey ||
+			event.metaKey
+		) {
+			return false;
+		}
+
+		const {selected, favBarSelectedIndex, favTabs} = this.state;
+
+		if (
+			selected !== -1 ||
+			favBarSelectedIndex < 0 ||
+			favBarSelectedIndex >= favTabs.length
+		) {
+			return false;
+		}
+
+		event.preventDefault();
+		this.gotFavBarModKey = false;
+		this.activateFavTab(favTabs[favBarSelectedIndex]);
+
+		return true;
+	};
+
+
+	activateFavTab = async (
+		fav) =>
+	{
+		const re = fav.urlRegex;
+		const matches = await this.matchingOpenTabsForFavRegexWithLiveActive(re);
+
+		if (matches.length === 0) {
+			await this.blurPopupWindow();
+			const tabOrWindow = await this.sendMessage("createFocusedTab", { url: fav.baseUrl });
+
+			await this.closeWindow(false, tabOrWindow);
+		} else if (matches.length === 1) {
+			await this.blurPopupWindow();
+				// focus only: activate the tab; do not call tabs.update with url / baseUrl
+			const tabOrWindow = await this.focusTab(
+				matches[0],
+				false,
+				this.navigatingRecents);
+
+			await this.closeWindow(false, tabOrWindow);
+		} else {
+			this.setState({
+				favTabFilter: { regex: re },
+				filterbarGroupIndex: -1,
+				keyboardNavZone: KeyboardZoneList,
+				favBarSelectedIndex: -1,
+				enteredListFromFilterbar: false
+			}, () => {
+				this.setQuery(this.state.query);
+				this.resultsList?.scrollToRow(0);
+			});
+		}
+	};
+
+
+	onFavChipClick = (
+		fav,
+		index) =>
+	{
+		this.setState({ favBarSelectedIndex: index });
+		this.activateFavTab(fav);
+	};
+
+
 	onFilterbarSelect = (
 		groupIndex) =>
 	{
 		const {query} = this.state;
-		const matchingItems = this.getMatchingItems(query, groupIndex);
+		const matchingItems = this.getMatchingItems(query, groupIndex, null);
 
 		this.setState({
 			keyboardNavZone: KeyboardZoneList,
 			filterbarGroupIndex: groupIndex,
+			favTabFilter: null,
+			favBarSelectedIndex: -1,
 			enteredListFromFilterbar: false,
 			selected: -1,
 			matchingItems
@@ -1343,8 +1880,15 @@ export default class App extends React.Component {
 				// was, limiting it to the current items length, in case the
 				// user had closed the very last item in the list.
 			this.loadTabs()
-				.then(() => this.setState(({matchingItems}) =>
-					({ selected: Math.min(selected, matchingItems.length - 1) })));
+				.then(() => this.setState(({matchingItems}) => ({
+					...(this.favTabsBaseConfig?.length
+						? {
+							favTabs: this.applyFavTabDynamicFaviconsFromBase(
+								this.favTabsBaseConfig)
+						}
+						: {}),
+					selected: Math.min(selected, matchingItems.length - 1)
+				})));
 		}
 	};
 
@@ -1376,11 +1920,13 @@ export default class App extends React.Component {
 		const pos = idx + 1;
 		const nextPos = (pos + delta + (n + 1)) % (n + 1);
 		const nextIdx = nextPos - 1;
-		const matchingItems = this.getMatchingItems(query, nextIdx);
+		const matchingItems = this.getMatchingItems(query, nextIdx, null);
 
 		this.setState({
 			filterbarGroupIndex: nextIdx,
 			keyboardNavZone: KeyboardZoneList,
+			favTabFilter: null,
+			favBarSelectedIndex: -1,
 			enteredListFromFilterbar: false,
 			matchingItems,
 			selected: -1
@@ -1441,9 +1987,10 @@ export default class App extends React.Component {
 				this.setState({
 					keyboardNavZone: KeyboardZoneSearch,
 					filterbarGroupIndex: -1,
+					favBarSelectedIndex: -1,
 					selected: -1,
 					enteredListFromFilterbar: false,
-					matchingItems: this.getMatchingItems(query, -1)
+					matchingItems: this.getMatchingItems(query, -1, null)
 				}, () => this.searchBox?.focus());
 
 				return true;
@@ -1460,7 +2007,12 @@ export default class App extends React.Component {
 			!query.trim()
 		) {
 			event.preventDefault();
-			this.setState({ keyboardNavZone: KeyboardZoneSearch }, () => this.searchBox?.focus());
+			this.setState({
+				keyboardNavZone: KeyboardZoneSearch,
+				favTabFilter: null,
+				favBarSelectedIndex: -1,
+				matchingItems: this.getMatchingItems(query, -1, null)
+			}, () => this.searchBox?.focus());
 
 			return true;
 		}
@@ -1477,6 +2029,28 @@ export default class App extends React.Component {
 			// to true in setSelectedIndex().
 		this.gotMRUKey = false;
 
+		if (this.handleFavBarModArrow(event)) {
+			this.gotFavBarModKey = true;
+
+			return true;
+		}
+
+		this.gotFavBarModKey = false;
+
+		const favShortcutIndex = this.favTabShortcutIndex(event);
+
+		if (favShortcutIndex >= 0) {
+			event.preventDefault();
+			this.setState({ favBarSelectedIndex: favShortcutIndex });
+			this.activateFavTab(this.state.favTabs[favShortcutIndex]);
+
+			return true;
+		}
+
+		if (this.handleFavBarEnter(event)) {
+			return true;
+		}
+
 		if (this.handleFilterbarKeyDown(event)) {
 			return true;
 		}
@@ -1489,6 +2063,23 @@ export default class App extends React.Component {
 	onKeyUp = async (
 		event) =>
 	{
+		if (event.key == FavBarModKey) {
+			if (this.gotFavBarModKey) {
+				const {selected, favBarSelectedIndex, favTabs} = this.state;
+
+				if (
+					this.showFavBar() &&
+					selected === -1 &&
+					favBarSelectedIndex >= 0 &&
+					favBarSelectedIndex < favTabs.length
+				) {
+					await this.activateFavTab(favTabs[favBarSelectedIndex]);
+				}
+			}
+
+			this.gotFavBarModKey = false;
+		}
+
 		if (event.key == this.mruModifier) {
 			if (!this.gotModifierUp && this.gotMRUKey && this.state.selected > -1) {
 				const selectedItem = this.state.matchingItems[this.state.selected];
@@ -1593,6 +2184,7 @@ export default class App extends React.Component {
 				break;
 
 			case "showWindow":
+				logPopupTrace(this.popupTrace, "popup.app.onMessage.showWindow");
 				await this.showWindow(payload);
 				break;
 
@@ -1662,6 +2254,7 @@ export default class App extends React.Component {
 			filterbarGroupIndex
 		} = this.state;
 		const showSearchInput = this.showSearchInput();
+		const showFavBar = this.showFavBar();
 		const showFilterBar = this.openedForSearch && !IsFirefox && this.mode === "tabs" &&
 			tabGroups.length > 0 && !query.trim();
 		const showTabGroupInTabList = !IsFirefox && this.mode === "tabs" &&
@@ -1680,6 +2273,13 @@ export default class App extends React.Component {
 			onKeyDown={this.onKeyDown}
 			onKeyUp={this.onKeyUp}
 		>
+			{showFavBar &&
+				<FavBar
+					favs={this.state.favTabs}
+					selectedIndex={this.state.favBarSelectedIndex}
+					onSelect={this.onFavChipClick}
+				/>
+			}
 			{showSearchInput &&
 				<SearchBox
 					autoFocus

@@ -1,0 +1,76 @@
+[
+	{
+		"title": "Gmail Privat",
+		"baseUrl": "https://mail.google.com/mail/u/0",
+		"urlRegex": "https://mail.google.com/mail/u/0",
+		"favicon": "https://cdn.simpleicons.org/gmail"
+	},
+	{
+		"title": "Gmail Arbeit",
+		"baseUrl": "https://mail.google.com/mail/u/1",
+		"urlRegex": "https://mail.google.com/mail/u/1",
+		"favicon": "https://cdn.simpleicons.org/gmail"
+	},
+	{
+		"title": "Calendar",
+		"baseUrl": "https://calendar.google.com/",
+		"urlRegex": "^https://calendar\\.google\\.com/",
+		"favicon": "https://cdn.simpleicons.org/googlecalendar"
+	},
+	{
+		"title": "WhatsApp",
+		"baseUrl": "https://web.whatsapp.com/",
+		"urlRegex": "^https://(web\\.)?whatsapp\\.com/",
+		"favicon": "https://cdn.simpleicons.org/whatsapp"
+	},
+	{
+		"title": "YouTube",
+		"baseUrl": "https://www.youtube.com/",
+		"urlRegex": "^https://(www\\.)?youtube\\.com/",
+		"favicon": "https://cdn.simpleicons.org/youtube"
+	},
+	{
+		"title": "Perplexity",
+		"baseUrl": "https://www.perplexity.ai/library",
+		"urlRegex": "^https://(www\\.)?perplexity\\.ai/",
+		"favicon": "https://cdn.simpleicons.org/perplexity"
+	},
+	{
+		"title": "GitHub",
+		"baseUrl": "https://github.com/",
+		"urlRegex": "^https://github\\.com/",
+		"favicon": "https://cdn.simpleicons.org/github"
+	},
+	
+	{
+		"title": "Google News",
+		"baseUrl": "https://news.google.com/",
+		"urlRegex": "^https://news\\.google\\.com/",
+		"favicon": "https://cdn.simpleicons.org/googlenews"
+	},
+	
+	{
+		"title": "X",
+		"baseUrl": "https://x.com/",
+		"urlRegex": "^https://(www\\.)?(x\\.com|twitter\\.com)/",
+		"favicon": "https://cdn.simpleicons.org/x"
+	},
+	{
+		"title": "Google Maps",
+		"baseUrl": "https://maps.google.com/",
+		"urlRegex": "^https://((www\\.)?google\\.com/maps|maps\\.google\\.com)",
+		"favicon": "https://cdn.simpleicons.org/googlemaps"
+	},
+	{
+		"title": "Claude",
+		"baseUrl": "https://claude.ai/",
+		"urlRegex": "^https://claude\\.ai/",
+		"favicon": "https://cdn.simpleicons.org/claude"
+	},
+	{
+		"title": "Google Gemini",
+		"baseUrl": "https://gemini.google.com/",
+		"urlRegex": "^https://gemini\\.google\\.com/",
+		"favicon": "https://cdn.simpleicons.org/googlegemini"
+	}
+]

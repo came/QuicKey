@@ -19,12 +19,50 @@
 	}
 }
 
+function qkPopupTraceLog(
+	trace,
+	phase)
+{
+	const now = Date.now();
+	const d = new Date(now);
+	const pad = (n, len = 2) => String(n).padStart(len, "0");
+	const wall = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
+	const total = trace.t0 ? now - trace.t0 : 0;
+	const step = trace.lastLogAt != null ? now - trace.lastLogAt : 0;
+
+	trace.lastLogAt = now;
+	console.log(
+		`[QuicKey popup trace #${trace.id}] [p] ${wall}  total ${total}ms  step ${step}ms  ${phase}`
+	);
+}
+
+{
+	const params = new URLSearchParams(location.search);
+	const propsJSON = params.get("props");
+
+	if (propsJSON) {
+		try {
+			const { traceId, traceT0 } = JSON.parse(propsJSON);
+
+			if (traceId) {
+				globalThis.gPopupTrace = { id: traceId, t0: traceT0 };
+
+				qkPopupTraceLog(globalThis.gPopupTrace, "popup.init.scriptStart");
+			}
+		} catch (e) {}
+	}
+}
+
 	// connect to the default port so the background page will get the
 	// onDisconnect event when the popup is closed.  do it first thing, in case
 	// the user quickly hits the shortcut again.  pass in a name based on
 	// whether we're in a popup window so the background knows where it's from.
 const gPort = chrome.runtime.connect({ name: location.search.includes("props") ? "popup" : "menu" });
 const gInitTime = performance.now();
+
+if (globalThis.gPopupTrace) {
+	qkPopupTraceLog(globalThis.gPopupTrace, "popup.init.portConnected");
+}
 
 let gKeyCache = [];
 let gShortcutCache = [];

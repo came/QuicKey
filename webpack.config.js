@@ -91,6 +91,11 @@ module.exports = (env, argv) => {
 						{ from: "src/img/", to: "img" },
 						{ from: "src/js/lib/pinyin.js", to: "js/lib" },
 						{ from: "src/js/popup/init.js", to: "js/popup" },
+						{
+							from: "src/favtabs.json",
+							to: "favtabs.json",
+							noErrorOnMissing: true
+						},
 						ifNotProduction("src/manifest.json"),
 					])
 				}),

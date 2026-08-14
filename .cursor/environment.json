@@ -1,0 +1,10 @@
+{
+  "name": "QuicKey",
+  "install": "npm ci",
+  "terminals": [
+    {
+      "name": "webpack dev (watch)",
+      "command": "npm run dev"
+    }
+  ]
+}
